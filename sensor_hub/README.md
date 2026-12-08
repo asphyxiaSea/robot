@@ -1,0 +1,93 @@
+# sensor_hub · 机载串口 / 传感器常驻枢纽
+
+**造轮子落点**：占住 USB 串口，后台轮询协议，对外只暴露 HTTP JSON。  
+`debug_web` / 日后 ROS2 调试台做客户端；**不要**再用 AI/SSH 灌脚本当日常收发。
+
+## 边界
+
+| 层 | 做什么 | 不做什么 |
+|----|--------|----------|
+| `serial_session` | 开/关口、锁、原始 TX/RX | 不解协议 |
+| `plugins/e09` | Modbus 读 8 路 + 角位布局缓存 | 不占第二套串口逻辑 |
+| `server.py` | `GET /api/ultrasonic` 等 | 不做业务任务编排 |
+
+后续 IMU（如 LPMS-IG2）加插件挂同一 registry，不重写开串口。
+
+## 默认端口
+
+- 监听：`0.0.0.0:18765`
+- E09：`/dev/ttyACM0` @ 9600，从机 1，寄存器 `0x0106×8`
+- 轮询：约 5 Hz，API 读缓存（`?force=1` 同步再读）
+
+## API
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/health` | 服务 + 口位 + E09 是否最近成功 |
+| GET | `/api/ports` | 已注册串口状态 |
+| GET | `/api/ultrasonic` | 与 debug_web 对齐的 8 路 JSON（含 layout / hex） |
+| GET | `/api/ultrasonic?force=1` | 立刻读一帧再返回 |
+
+## 本机试跑
+
+```bash
+cd /home/jetson/robot/sensor_hub   # 或仓内 onboard/sensor_hub
+export E09_PORT=/dev/ttyACM0 E09_BAUD=9600
+python3 server.py
+# 另开终端
+curl -sS http://127.0.0.1:18765/api/ultrasonic | python3 -m json.tool
+```
+
+依赖：`python3-serial`（`apt install python3-serial`）。
+
+## 部署（原型机 host）
+
+```powershell
+$env:ROBOT_HOST="192.168.1.176"
+$env:INSTALL_AUTOSTART="1"
+python scripts/deploy/_deploy_sensor_hub.py
+```
+
+落盘：`/home/jetson/robot/sensor_hub`；systemd：`xdzs-sensor-hub`。
+
+## debug_web
+
+开发机设 `SENSOR_HUB_URL=http://192.168.1.176:18765`（默认即此）。  
+超声页改打 hub，**不再**每次 SSH 写临时 Modbus 脚本。
+
+## MQTT Agent（阶段 A）
+
+容器内 Agent 经 `proximity_local` 周期拉本机 hub，写入 `telemetry/health`：
+
+| 字段 | 含义 |
+|------|------|
+| `ultrasonicPresent` | 有新鲜可读超声 |
+| `proximity.present` / `ok` | 同上（结构化） |
+| `proximity.channels[]` | ch/label/angleDeg/mm/ok/corner/role |
+| `proximity.minRearMm` / `minFrontMm` / `minLeftMm` / `minRightMm` | 四向最近距（mm） |
+| `proximity.zoneRear` / `zoneFront` / `zoneLeft` / `zoneRight` / `zone` | `clear`/`warn`/`stop`/`unknown` |
+
+环境变量（可选）：`XDZS_SENSOR_HUB_URL` 或 `XDZS_SENSOR_HUB_HOST`（默认试 `127.0.0.1` → `172.17.0.1`）。
+
+## 遥控闸（阶段 B）
+
+`cmd/motion` 经 `gate_teleop_cmd`：
+
+| 条件 | 行为 |
+|------|------|
+| `linear` 前后 | stop 禁线速 / warn 减速；前进可关 `gateForward` |
+| `angular` 左右 | 左转看 `zoneLeft`，右转看 `zoneRight`；stop 禁转动 / warn 减速 |
+| 无 `present` / `gateEnabled=false` | 原速放行 |
+| 闸提示 | MQTT `event/proximity` → WS `proximity.alert`（tip/方位/mm） |
+
+### 动态参数（调试台 · 断电保留）
+
+| 路径 | 说明 |
+|------|------|
+| 调试台「调试参数」 | `warnMm` / `stopMm` / `warnScale` / `gateEnabled` / `gateForward` |
+| 平台 API | `GET\|POST …/drivers/ros2/proximity/params`（**先落库**） |
+| MQTT | `cmd/stack` `getProximityParams` / `setProximityParams` |
+| 机载落盘 | `/home/ws/mqtt_agent/proximity_params.json`（Agent 启动加载） |
+| 上线回推 | presence 边沿 online → 平台把库中 JSON 再下发 |
+
+首次无库值时仍可用环境变量默认：`XDZS_PROX_WARN_MM` / `XDZS_PROX_STOP_MM` 等。

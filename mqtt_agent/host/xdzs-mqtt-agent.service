@@ -1,0 +1,28 @@
+[Unit]
+Description=XDZS ROS2 MQTT Agent (inside ugv_jetson_ros_humble)
+Documentation=file:///home/ws/mqtt_agent/README.md
+# 禁止 After=ros2-container：会与 multi-user / oneshot 形成 ordering cycle，
+# systemd 会直接删除本单元启动任务（冷启 inactive、journal 无 Starting）。
+After=docker.service network-online.target
+Wants=docker.service network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Environment=CONTAINER=ugv_jetson_ros_humble
+# 原型机必须写成设备表 robot_sn（如 xdzs_ugv_proto）；勿默认 1（会点亮旧微雪行）
+Environment=ROBOT_SN=xdzs_ugv_proto
+Environment=ROSBRIDGE_URL=ws://127.0.0.1:9090
+# 传入容器内 Agent；host 网络 / 同机 TTS 用 127.0.0.1（避免 172.17 空等 ~15s）
+Environment=XDZS_TTS_HOST=127.0.0.1
+# 只等容器 Running。勿长等 :9090——冷启常无 rosbridge，须由 Agent boot ensure 拉起；
+# 旧逻辑等 90×2s 会与自愈死锁，表现为 unit 长期 activating。
+ExecStartPre=/bin/bash -c 'for i in $(seq 1 180); do docker inspect -f "{{.State.Running}}" "$CONTAINER" 2>/dev/null | grep -qx true && exit 0; sleep 2; done; echo "[xdzs-mqtt-agent] container not running yet"; exit 1'
+ExecStart=/usr/local/bin/xdzs-mqtt-agent-run.sh
+Restart=always
+RestartSec=5
+TimeoutStartSec=420
+KillMode=mixed
+
+[Install]
+WantedBy=multi-user.target

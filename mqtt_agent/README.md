@@ -1,0 +1,65 @@
+# 机载 MQTT Agent（M1 上行 + M2 下行 + M3 stack + 推流 stream）
+
+对齐：
+- `docs/ROS2机载MQTT-M1实现切片.md`
+- `docs/ROS2机载MQTT-M2实现切片.md`
+- `docs/ROS2机载MQTT-M3实现切片.md`
+- `docs/ROS2机载摄像头推流-M1实现切片.md`
+
+## 安装
+
+```bash
+pip install -r requirements.txt
+```
+
+推流另需系统 `ffmpeg`（`apt install ffmpeg`）。
+
+## 模拟（平台联调，无需 ROS）
+
+```bash
+python agent.py --sim --sn 1
+```
+
+上行假 pose/battery/cameras；下行 `cmd/motion`、`cmd/nav`、`cmd/stack`、`cmd/stream` 打日志并 ack。
+
+## 自启（宿主机 systemd）
+
+容器内 **没有** systemd（PID1=bash），自启装在**宿主机**：
+
+- 单元：`xdzs-mqtt-agent.service`
+- 行为：`docker exec -i ugv_jetson_ros_humble` 前台跑 `agent.py`；进程退出则 `Restart=always`
+- 等 rosbridge `:9090` 就绪后再起
+- **新机全集**：`docs/ROS2机载新机安装清单.md`（bringup 自启另见 `onboard/host_autostart/`）
+
+```bash
+# 仓库根（Windows/开发机）
+python scripts/deploy/_deploy_mqtt_agent.py
+# 默认 INSTALL_AUTOSTART=1：同步代码 + enable/restart 自启
+
+# 仅同步、不装 systemd
+INSTALL_AUTOSTART=0 python scripts/deploy/_deploy_mqtt_agent.py
+```
+
+宿主机手工：
+
+```bash
+sudo systemctl status xdzs-mqtt-agent
+sudo systemctl restart xdzs-mqtt-agent
+```
+
+容器内临时起（调试）：
+
+```bash
+bash /home/ws/mqtt_agent/start_agent.sh
+```
+
+## 本机 rosbridge
+
+```bash
+python agent.py --sn 1 --rosbridge ws://127.0.0.1:9090
+```
+
+下行转到 `/cmd_vel`、`/goal_pose`、`/initialpose`；断流按 `--motion-ttl-ms`（默认 500）零速。  
+`cmd/stream` → `stream_local.py` 启停 ffmpeg → RTMP。
+
+环境变量：`MQTT_HOST` / `MQTT_PORT` / `MQTT_USERNAME` / `MQTT_PASSWORD` / `ROBOT_SN` / `ROBOT_CAMERA_TOPIC` / **`XDZS_TTS_HOST`**（默认 `127.0.0.1`，TTS `:8020`）。

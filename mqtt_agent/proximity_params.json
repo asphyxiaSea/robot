@@ -1,0 +1,7 @@
+{
+  "warnMm": 250,
+  "stopMm": 150,
+  "warnScale": 0.35,
+  "gateEnabled": true,
+  "gateForward": true
+}

@@ -1,0 +1,75 @@
+# 机载摄像头目录覆盖（可选）。路径默认：与 agent.py 同目录 cameras.yaml，
+# 或环境变量 XDZS_CAMERAS_YAML / --cameras-yaml。
+#
+# 本机典型配置（UGV + OAK-D-Lite）：
+#   - usb_front：云台 USB（v4l2，HLS 直播主路径）
+#   - oak_rgb：OAK 彩色 IMX214（直播：宿主机 depthai→RTMP）
+#   - oak_mono：OAK 黑白 OV7251（全局快门；与 oak_rgb 共用一块模组，不能同时直播）
+#
+# 未配置时：自动枚举可采集 /dev/video*，并在宿主机能见到 Movidius(03e7) 时追加 OAK 两路。
+
+defaultCameraId: usb_front
+
+cameras:
+  - id: usb_front
+    name: 前视 USB（云台）
+    sourceType: v4l2
+    device: /dev/video0
+    roles: [preview, capture]
+    capabilities:
+      gimbal: true
+      liveStream: true
+      panRange: [-180, 180]
+      tiltRange: [-60, 60]
+      # resolutions 由机载 v4l2 探测覆盖；此处为兜底
+      resolutions: [[640, 480], [1280, 720], [1920, 1080]]
+      fpsMax: 30
+      mono: false
+    defaults:
+      width: 1280
+      height: 720
+      fps: 15
+
+  - id: oak_rgb
+    name: OAK 彩色（高清）
+    sourceType: oak
+    roles: [preview, oakHdCapture, capture]
+    capabilities:
+      gimbal: false
+      liveStream: true
+      oakHdCapture: true
+      pip: true
+      mono: false
+      focusModes: [auto, fixed]
+      resolutions:
+        - [640, 360]
+        - [1280, 720]
+        - [1920, 1080]
+        - [3840, 2160]
+        - [4208, 3120]
+      fpsMax: 30
+      note: 直播宿主机 depthai→RTMP；与 oak_mono 互斥（同 Device）
+    defaults:
+      width: 1280
+      height: 720
+      fps: 15
+
+  - id: oak_mono
+    name: OAK 黑白（工业）
+    sourceType: oak
+    roles: [preview, oakHdCapture, capture]
+    capabilities:
+      gimbal: false
+      liveStream: true
+      oakHdCapture: true
+      pip: true
+      mono: true
+      focusModes: [fixed]
+      resolutions:
+        - [640, 480]
+      fpsMax: 30
+      note: 全局快门；与 oak_rgb 互斥，适合单独直播或 USB+本路分屏
+    defaults:
+      width: 640
+      height: 480
+      fps: 15

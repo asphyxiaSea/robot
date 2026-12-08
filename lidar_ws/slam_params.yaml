@@ -1,0 +1,28 @@
+# Minimal slam_toolbox parameters for lidar-only mapping.
+# Anything not listed here uses slam_toolbox's built-in default.
+slam_toolbox:
+  ros__parameters:
+    # Frames / topics (must match lidar_slam.launch.py)
+    odom_frame: odom
+    map_frame: map
+    base_frame: base_footprint
+    scan_topic: /scan
+    mode: mapping
+
+    # Map
+    resolution: 0.025
+    max_laser_range: 20.0
+    map_update_interval: 2.0
+
+    # How often a new scan is added (move slowly: laser odometry drifts)
+    minimum_time_interval: 0.5
+    minimum_travel_distance: 0.2
+    minimum_travel_heading: 0.2
+
+    # tf handling
+    transform_timeout: 0.5
+    tf_buffer_duration: 30.0
+    transform_publish_period: 0.02
+
+    debug_logging: false
+    throttle_scans: 1

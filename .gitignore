@@ -1,0 +1,67 @@
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# ROS / colcon outputs and local logs
+build/
+install/
+log/
+logs/
+*.log
+*.o
+*.a
+*.so
+*.so.*
+.ipynb_checkpoints/
+
+# Third-party workspaces and driver source trees
+/ugv_ws/
+/imu_ws/src/lpmsig1opensourcelib/
+/lidar_ws/YDLidar-SDK-master/
+/lidar_ws/src/ydlidar_ros2_driver-master/*
+!/lidar_ws/src/ydlidar_ros2_driver-master/params/
+/lidar_ws/src/ydlidar_ros2_driver-master/params/*
+!/lidar_ws/src/ydlidar_ros2_driver-master/params/ydlidar_4ros.yaml
+
+# Models, recordings, maps and deployed copies
+/asr/models/
+/maps/
+/backups/
+/xdzs_onboard/
+/frames_*.gv
+/frames_*.pdf
+*.onnx
+*.gguf
+*.wav
+*.bag
+*.db3
+*.mcap
+
+# Local probes and backups
+/_dbg_*
+/_probe_*
+*.bak
+*.bak_*
+*.swp
+*~
+
+# Device configuration, credentials and runtime state
+.env
+.env.*
+!.env.example
+*.env
+*.pem
+*.key
+/mqtt_agent/cameras.yaml
+/mqtt_agent/*.present
+/mqtt_agent/path_trace.json
+/sensor_hub/config.json
+
+# Runtime lock
+/scripts/.start_robot.lock

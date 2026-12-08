@@ -1,0 +1,3 @@
+# Luxonis / Intel Movidius MyriadX（OAK）USB 权限
+# 空规则会导致 X_LINK_UNBOOTED / Insufficient permissions。
+SUBSYSTEM=="usb", ATTRS{idVendor}=="03e7", MODE="0666", GROUP="plugdev"
