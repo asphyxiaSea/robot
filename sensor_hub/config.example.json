@@ -4,5 +4,16 @@
     "baud": 9600,
     "slave": 1,
     "poll_hz": 5
+  },
+  "beam": {
+    "source": "assumed_default",
+    "note": "探头三档不在 E09 Modbus；确认后改 source=configured 并填真实档位",
+    "level_angle": 4,
+    "level_noise": 1,
+    "level_range": 4,
+    "full_deg": 60,
+    "half_deg": 30,
+    "range_max_mm": 3000,
+    "response_proc_ms_est": 300
   }
 }

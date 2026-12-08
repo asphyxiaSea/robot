@@ -8,7 +8,7 @@
 | 层 | 做什么 | 不做什么 |
 |----|--------|----------|
 | `serial_session` | 开/关口、锁、原始 TX/RX | 不解协议 |
-| `plugins/e09` | Modbus 读 8 路 + 角位布局缓存 | 不占第二套串口逻辑 |
+| `plugins/e09` | Modbus 读 8 路 + **圆锥波束模型**（光轴≠测角） | 不占第二套串口逻辑；探头三档假定见 `config.beam` |
 | `server.py` | `GET /api/ultrasonic` 等 | 不做业务任务编排 |
 
 后续 IMU（如 LPMS-IG2）加插件挂同一 registry，不重写开串口。
@@ -25,8 +25,10 @@
 |------|------|------|
 | GET | `/health` | 服务 + 口位 + E09 是否最近成功 |
 | GET | `/api/ports` | 已注册串口状态 |
-| GET | `/api/ultrasonic` | 与 debug_web 对齐的 8 路 JSON（含 layout / hex） |
-| GET | `/api/ultrasonic?force=1` | 立刻读一帧再返回 |
+| GET | `/api/ultrasonic` | 8 路距离 + `beam`（半角/量程假定）+ `module_cfg`（E09 工作模式/超时） |
+| GET | `/api/ultrasonic?force=1` | 立刻读一帧并刷新模组配置 |
+
+**语义**：每路 `mm` = 波束圆锥内最近回波；`angle_deg`/`axis_deg` = 安装光轴。探头「检测角/降噪/量程」**不在 E09 寄存器**，用 `config.beam` 假定（`source=assumed_default`）。
 
 ## 本机试跑
 

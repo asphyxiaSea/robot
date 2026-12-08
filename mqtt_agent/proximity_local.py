@@ -218,35 +218,95 @@ def _worst_zone(*zones):
     return best
 
 
-def _channel_sector(ch):
-    """按角向四分区：front|rear|left|right（互斥，侧向不再并进前后）。
+# 车体系分区弧（度，车头 0、逆时针正）。超声是圆锥：一路可读数可落入多个分区。
+_SECTOR_ARCS = {
+    "front": [(-45.0, 45.0)],
+    "right": [(-135.0, -45.0)],
+    "left": [(45.0, 135.0)],
+    "rear": [(-180.0, -135.0), (135.0, 180.0)],
+}
 
-    front: |θ|≤45°；right: -135°<θ<-45°；rear: |θ|≥135°；left: 45°<θ<135°。
-    """
+
+def _unwrap_cone(axis_deg, half_deg):
+    """光轴±半角 → 若干不跨 ±180 的闭区间。"""
     try:
-        ang = float(ch.get("angle_deg", ch.get("angleDeg")))
+        axis = float(axis_deg)
+        half = float(half_deg)
     except Exception:
+        return []
+    if half < 0:
+        half = 0.0
+    lo, hi = axis - half, axis + half
+    if lo >= -180.0 and hi <= 180.0:
+        return [(lo, hi)]
+    parts = []
+    if lo < -180.0:
+        parts.append((-180.0, hi))
+        parts.append((lo + 360.0, 180.0))
+    elif hi > 180.0:
+        parts.append((lo, 180.0))
+        parts.append((-180.0, hi - 360.0))
+    return parts
+
+
+def _intervals_overlap(a0, a1, b0, b1):
+    return max(float(a0), float(b0)) < min(float(a1), float(b1)) - 1e-9
+
+
+def _cone_sectors(ch, default_half_deg=30.0):
+    """返回该通道圆锥覆盖到的分区列表（可多选，因波束重叠）。
+
+    angle/axis = 安装光轴，不是测角；mm = 锥内最近距。
+    """
+    axis = ch.get("axis_deg", ch.get("axisDeg", ch.get("angle_deg", ch.get("angleDeg"))))
+    half = ch.get("beam_half_deg", ch.get("beamHalfDeg"))
+    if half is None:
+        half = default_half_deg
+    cones = _unwrap_cone(axis, half)
+    if not cones:
+        # 无角信息时退回角位互斥近似
         corner = str(ch.get("corner") or "").lower()
         role = str(ch.get("role") or "").lower()
         if role == "side":
             if corner in ("fl", "rl"):
-                return "left"
+                return ["left"]
             if corner in ("fr", "rr"):
-                return "right"
+                return ["right"]
         if corner in ("fr", "fl"):
-            return "front"
+            return ["front"]
         if corner in ("rr", "rl"):
-            return "rear"
+            return ["rear"]
+        return []
+    hit = []
+    for name, arcs in _SECTOR_ARCS.items():
+        for c0, c1 in cones:
+            for a0, a1 in arcs:
+                if _intervals_overlap(c0, c1, a0, a1):
+                    hit.append(name)
+                    break
+            if name in hit:
+                break
+    return hit
+
+
+def _channel_sector(ch):
+    """兼容旧调用：取圆锥覆盖中的「主」分区（光轴落入的那个；否则第一个）。"""
+    secs = _cone_sectors(ch)
+    if not secs:
         return None
-    if abs(ang) <= 45.0:
+    try:
+        ang = float(ch.get("axis_deg", ch.get("angle_deg", ch.get("angleDeg"))))
+    except Exception:
+        return secs[0]
+    if abs(ang) <= 45.0 and "front" in secs:
         return "front"
-    if abs(ang) >= 135.0:
+    if abs(ang) >= 135.0 and "rear" in secs:
         return "rear"
-    if ang > 45.0:
+    if ang > 45.0 and "left" in secs:
         return "left"
-    if ang < -45.0:
+    if ang < -45.0 and "right" in secs:
         return "right"
-    return None
+    return secs[0]
 
 
 def _empty(reason="unavailable"):
@@ -285,7 +345,7 @@ def _http_get_json(url, timeout=HTTP_TIMEOUT_S):
     return json.loads(raw)
 
 
-def _compact_channels(raw_channels):
+def _compact_channels(raw_channels, default_half=30.0):
     out = []
     for item in raw_channels or []:
         if not isinstance(item, dict):
@@ -295,11 +355,16 @@ def _compact_channels(raw_channels):
             mm_i = int(mm) if mm is not None else None
         except Exception:
             mm_i = None
-        ang = item.get("angle_deg", item.get("angleDeg"))
+        ang = item.get("axis_deg", item.get("angle_deg", item.get("angleDeg")))
         try:
             ang_f = float(ang) if ang is not None else None
         except Exception:
             ang_f = None
+        half = item.get("beam_half_deg", item.get("beamHalfDeg"))
+        try:
+            half_f = float(half) if half is not None else float(default_half)
+        except Exception:
+            half_f = float(default_half)
         out.append(
             {
                 "ch": int(item.get("ch") or 0),
@@ -307,8 +372,11 @@ def _compact_channels(raw_channels):
                 "corner": str(item.get("corner") or ""),
                 "role": str(item.get("role") or ""),
                 "angleDeg": ang_f,
+                "axisDeg": ang_f,
+                "beamHalfDeg": half_f,
                 "mm": mm_i,
                 "ok": bool(item.get("ok")) and mm_i is not None,
+                "sensing": "cone_nearest",
             }
         )
     return out
@@ -317,23 +385,46 @@ def _compact_channels(raw_channels):
 def _build_from_hub(frame, hub_url):
     if not isinstance(frame, dict):
         return _empty("bad_frame")
-    channels = _compact_channels(frame.get("channels"))
+    beam = frame.get("beam") if isinstance(frame.get("beam"), dict) else {}
+    try:
+        default_half = float(beam.get("half_deg") or 30.0)
+    except Exception:
+        default_half = 30.0
+    try:
+        range_max = int(beam.get("range_max_mm") or 0) or None
+    except Exception:
+        range_max = None
+    try:
+        proc_ms = int(beam.get("response_proc_ms_est") or 0) or None
+    except Exception:
+        proc_ms = None
+    # 量程/响应余量：陈旧阈值至少覆盖处理后响应 + 一点余量
+    stale_limit = STALE_MS
+    if proc_ms:
+        stale_limit = max(STALE_MS, int(proc_ms) + 500)
+
+    channels = _compact_channels(frame.get("channels"), default_half=default_half)
     age_ms = frame.get("age_ms")
     try:
         age_i = int(age_ms) if age_ms is not None else None
     except Exception:
         age_i = None
     hub_ok = bool(frame.get("ok"))
-    stale = age_i is not None and age_i > STALE_MS
+    stale = age_i is not None and age_i > stale_limit
     present = hub_ok and bool(channels) and not stale
 
+    # 圆锥重叠归桶：一路 mm 可同时计入 front/left 等（取各区最小）
     buckets = {"front": [], "rear": [], "left": [], "right": []}
     for ch in channels:
         if not ch.get("ok") or ch.get("mm") is None:
             continue
-        sec = _channel_sector(ch)
-        if sec in buckets:
-            buckets[sec].append(int(ch["mm"]))
+        mm_i = int(ch["mm"])
+        # 超过假定量程的读数不可靠，忽略
+        if range_max and mm_i > int(range_max):
+            continue
+        for sec in _cone_sectors(ch, default_half_deg=default_half):
+            if sec in buckets:
+                buckets[sec].append(mm_i)
 
     min_front = min(buckets["front"]) if buckets["front"] else None
     min_rear = min(buckets["rear"]) if buckets["rear"] else None
@@ -351,6 +442,10 @@ def _build_from_hub(frame, hub_url):
         "source": "sensor_hub",
         "layout": str(frame.get("layout") or ""),
         "driver": str(frame.get("driver") or "")[:64],
+        "sensingModel": "cone",
+        "beamHalfDeg": default_half,
+        "beamSource": str(beam.get("source") or "")[:32],
+        "rangeMaxMm": range_max,
         "channels": channels,
         "minFrontMm": min_front,
         "minRearMm": min_rear,

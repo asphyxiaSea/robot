@@ -23,6 +23,7 @@ class SensorHub:
         e09_baud = int(e09_cfg.get("baud") or os.environ.get("E09_BAUD", "9600"))
         e09_slave = int(e09_cfg.get("slave") or os.environ.get("E09_SLAVE", "1"))
         e09_hz = float(e09_cfg.get("poll_hz") or os.environ.get("E09_POLL_HZ", "5"))
+        beam_cfg = cfg.get("beam") or e09_cfg.get("beam") or {}
 
         self.registry.register(
             PortConfig(
@@ -38,6 +39,7 @@ class SensorHub:
             port_name="e09",
             slave=e09_slave,
             poll_hz=e09_hz,
+            beam_cfg=beam_cfg,
         )
 
     def start(self) -> None:
