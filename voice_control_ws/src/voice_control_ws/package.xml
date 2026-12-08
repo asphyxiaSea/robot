@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>voice_control_ws</name>
+  <version>0.1.0</version>
+  <description>ROS 2 package for the robot voice workflow.</description>
+  <maintainer email="guozhen950716@gmail.com">GUOZHEN</maintainer>
+  <license>UNLICENSED</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>action_msgs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>nav2_msgs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

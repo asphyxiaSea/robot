@@ -1,0 +1,2 @@
+sherpa-onnx==2.0.3
+soundfile==0.14.0

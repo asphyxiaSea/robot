@@ -22,6 +22,7 @@ logs/
 
 # Third-party workspaces and driver source trees
 /ugv_ws/
+/robot_platform/
 /imu_ws/src/lpmsig1opensourcelib/
 /lidar_ws/YDLidar-SDK-master/
 /lidar_ws/src/ydlidar_ros2_driver-master/*
@@ -31,6 +32,7 @@ logs/
 
 # Models, recordings, maps and deployed copies
 /asr_ws/models/
+/tts_ws/models/
 /maps/
 /backups/
 /xdzs_onboard/
