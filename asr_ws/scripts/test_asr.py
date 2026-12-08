@@ -1,8 +1,10 @@
+from pathlib import Path
+
 import time
 import soundfile as sf
 import sherpa_onnx
 
-MODEL_DIR = "/home/jetson/robot/asr/models/sensevoice"
+MODEL_DIR = Path(__file__).resolve().parents[1] / "models" / "sensevoice"
 WAV_FILE = f"{MODEL_DIR}/test_wavs/zh.wav"
 
 # 创建中文语音识别器

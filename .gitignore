@@ -30,7 +30,7 @@ logs/
 !/lidar_ws/src/ydlidar_ros2_driver-master/params/ydlidar_4ros.yaml
 
 # Models, recordings, maps and deployed copies
-/asr/models/
+/asr_ws/models/
 /maps/
 /backups/
 /xdzs_onboard/
