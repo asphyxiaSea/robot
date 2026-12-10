@@ -63,7 +63,14 @@ logs/
 /mqtt_agent/cameras.yaml
 /mqtt_agent/*.present
 /mqtt_agent/path_trace.json
+/mqtt_agent/visual_models/
+/mqtt_agent/visual_models_state.json
 /sensor_hub/config.json
 
 # Runtime lock
 /scripts/.start_robot.lock
+
+# Depth Anything V2 upstream source and local artifacts
+/depth_ws/depth_anything_v2/
+/depth_ws/**/checkpoints/
+/depth_ws/test_output/
