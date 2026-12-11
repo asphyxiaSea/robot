@@ -785,6 +785,7 @@ class MqttAgent(object):
                 if ok and action in (
                     "ensureChassis",
                     "lidarStart",
+                    "lidarRestart",
                     "startNav2",
                     "startMapping",
                     "reviveOdom",
@@ -1361,29 +1362,9 @@ class MqttAgent(object):
         )
 
     def _hw_profile_name(self):
-        """当前硬件档案名；缺省 weixue_ugv。"""
-        try:
-            from upgrade_local import read_hw_profile
-
-            p = str(read_hw_profile() or "").strip()
-            if p:
-                return p
-        except Exception:
-            pass
-        for path in (
-            "/home/ws/xdzs_onboard/hw_profile",
-            "/home/ws/mqtt_agent/hw_profile",
-            os.path.join(_AGENT_DIR, "hw_profile"),
-        ):
-            try:
-                if os.path.isfile(path):
-                    with open(path, "r") as f:
-                        p = (f.readline() or "").strip()
-                    if p:
-                        return p
-            except Exception:
-                pass
-        return "weixue_ugv"
+        """当前硬件档案名；缺省 weixue_ugv。委托 health_local（与 Debug HTTP 同源）。"""
+        from health_local import hw_profile_name
+        return hw_profile_name(agent_dir=_AGENT_DIR)
 
     def _scan_frame_to_base_yaw(self, frame_id):
         """雷达消息坐标系 → base_link 的 yaw（弧度）。
@@ -1688,18 +1669,30 @@ class MqttAgent(object):
                 self._nav_wait_abort.set()
                 self._cruise_abort.set()
                 self._cruise_continue.set()
-                self._apply_cmd_vel(0.0, 0.0)
-                self._apply_cmd_vel_nav(0.0, 0.0)
-                ok = self._apply_cancel()
+                # 内核 ros_prim_local.emergency_stop（与 Debug HTTP 同一实现）：
+                # 双路零速 → 取消全目标 → 急停再短时压制（后台线程，不阻塞 MQTT 回调）
+                import ros_prim_local
+
+                hold_sched = None
                 if action == "emergencyStop":
                     # Spin/backup 常直写 /cmd_vel，须连消并短时压制，否则急停后仍转
-                    # 后台压制，避免阻塞 MQTT 回调线程
-                    threading.Thread(
-                        target=self._hold_zero_cmd,
-                        args=(2.5,),
-                        name="estop-zero-hold",
-                        daemon=True,
-                    ).start()
+                    def hold_sched(sec):
+                        threading.Thread(
+                            target=self._hold_zero_cmd,
+                            args=(sec,),
+                            name="estop-zero-hold",
+                            daemon=True,
+                        ).start()
+
+                if self.sim:
+                    ok = True
+                else:
+                    ok = ros_prim_local.emergency_stop(
+                        call_service=self._ros_call_service,
+                        zero=self._zero_both,
+                        hold=hold_sched,
+                        hold_sec=2.5,
+                    )
             else:
                 ok = False
                 self.publish_ack(request_id, False, action or "nav", "unknown action")
@@ -2352,14 +2345,14 @@ class MqttAgent(object):
         return bool(ok_out or ok_in)
 
     def _hold_zero_cmd(self, seconds):
-        """短时连发零速，盖过 behavior_server Spin / smoother 残留。"""
-        import time
+        """短时连发零速（内核 ros_prim_local.hold_zero，与 Debug HTTP 同一实现）。"""
+        import ros_prim_local
+        ros_prim_local.hold_zero(self._zero_both, seconds)
 
-        deadline = time.time() + max(0.2, float(seconds or 0))
-        while time.time() < deadline:
-            self._apply_cmd_vel(0.0, 0.0)
-            self._apply_cmd_vel_nav(0.0, 0.0)
-            time.sleep(0.05)
+    def _zero_both(self):
+        """双路零速：/cmd_vel + /cmd_vel_nav（急停/取消共用注入）。"""
+        self._apply_cmd_vel(0.0, 0.0)
+        self._apply_cmd_vel_nav(0.0, 0.0)
 
     def _amcl_cov_xy(self):
         """最近 /amcl_pose 的 cov_xx / cov_yy；未知返回 (None, None)。"""
@@ -2410,17 +2403,12 @@ class MqttAgent(object):
         if level == "soft":
             self._clear_local_costmap()
             print("[agent] amcl soft cov, cleared local costmap then goal")
-        pose = {
-            "position": {"x": float(x), "y": float(y), "z": 0.0},
-            "orientation": quat_from_yaw(theta),
-        }
-        msg = {
-            "header": {"frame_id": "map", "stamp": {"sec": 0, "nanosec": 0}},
-            "pose": pose,
-        }
-        ok = self._ros_publish("/goal_pose", "geometry_msgs/PoseStamped", msg, adv_key="goal_pose")
+        # 消息形状与 Debug HTTP 共用（ros_prim_local.goal_pose_msg）
+        import ros_prim_local
+        topic, msg_type, msg = ros_prim_local.goal_pose_msg(x, y, theta)
+        ok = self._ros_publish(topic, msg_type, msg, adv_key="goal_pose")
         if ok:
-            # 粗到 Cancel 后 status_list 常残留 SUCCEEDED；新 goal 须先见执行态再认到达
+            # 粗到 Cancel 后 status_list 常残留 SUCCEEDED；新 goal 须先见执行态才认到达
             self._nav_await_executing = True
             self._last_nav_status = -1
         return ok
@@ -2428,28 +2416,10 @@ class MqttAgent(object):
     def _apply_initial_pose(self, x, y, theta):
         if self.sim:
             return True
-        # 与平台 NavigationService.buildCovariance 对齐；全 0 协方差时 AMCL 常忽略/难收敛
-        cov = [0.0] * 36
-        cov[0] = 0.25
-        cov[7] = 0.25
-        cov[35] = 0.068
-        pose = {
-            "pose": {
-                "position": {"x": float(x), "y": float(y), "z": 0.0},
-                "orientation": quat_from_yaw(theta),
-            },
-            "covariance": cov,
-        }
-        msg = {
-            "header": {"frame_id": "map", "stamp": {"sec": 0, "nanosec": 0}},
-            "pose": pose,
-        }
-        return self._ros_publish(
-            "/initialpose",
-            "geometry_msgs/PoseWithCovarianceStamped",
-            msg,
-            adv_key="initialpose",
-        )
+        # 消息/协方差与 Debug HTTP 共用（ros_prim_local.initialpose_msg）
+        import ros_prim_local
+        topic, msg_type, msg = ros_prim_local.initialpose_msg(x, y, theta)
+        return self._ros_publish(topic, msg_type, msg, adv_key="initialpose")
 
     def _preempt_nav_for_teleop(self):
         """遥控抢速：取消进行中 Nav2 goal，不关栈、不先清零（随后由 motion 双写速度）。"""
@@ -2463,36 +2433,17 @@ class MqttAgent(object):
     def _apply_cancel(self, zero=True):
         """取消 Nav2 全部相关目标：navigate + follow_path + spin/backup 等。
 
-        仅 Cancel navigate_to_pose 时，BT 恢复行为 Spin 仍会直写 /cmd_vel，
-        表现为「停止任务/急停后继续转」。
+        cancel 清单与顺序在 ros_prim_local（与 Debug HTTP 同一实现）。
         zero=True（默认）再双路零速；遥控抢速传 zero=False，避免刚 cancel 就把摇杆速度抹掉。
         """
         if self.sim:
             return True
-        uuid_zeros = [0] * 16
-        args = {
-            "goal_info": {
-                "goal_id": {"uuid": uuid_zeros},
-                "stamp": {"sec": 0, "nanosec": 0},
-            }
-        }
-        # 顺序：先拆高层 navigate，再拆 controller/behavior，避免 Spin 残留
-        for svc in (
-            "/navigate_to_pose/_action/cancel_goal",
-            "/navigate_through_poses/_action/cancel_goal",
-            "/follow_path/_action/cancel_goal",
-            "/spin/_action/cancel_goal",
-            "/backup/_action/cancel_goal",
-            "/drive_on_heading/_action/cancel_goal",
-            "/wait/_action/cancel_goal",
-        ):
-            try:
-                self._ros_call_service(svc, "action_msgs/srv/CancelGoal", args)
-            except Exception as e:
-                self.log.warning("cancel %s failed: %s", svc, e)
-        if zero:
-            self._apply_cmd_vel(0.0, 0.0)
-            self._apply_cmd_vel_nav(0.0, 0.0)
+        import ros_prim_local
+        ros_prim_local.cancel_nav_goals(
+            self._ros_call_service,
+            zero=(self._zero_both if zero else None),
+            on_error=lambda svc, e: self.log.warning("cancel %s failed: %s", svc, e),
+        )
         return True
 
     def _publish_nav_event(self, status_code, status_text=None):
@@ -2761,96 +2712,14 @@ class MqttAgent(object):
 
     @staticmethod
     def _pgrep_count(pattern):
-        """pgrep -af 命中行数（排除 pgrep 自身）；无匹配或失败返回 0。"""
-        try:
-            out = subprocess.check_output(
-                ["pgrep", "-af", pattern],
-                stderr=subprocess.DEVNULL,
-                text=True,
-                timeout=3,
-            )
-        except subprocess.CalledProcessError:
-            return 0
-        except Exception:
-            return 0
-        n = 0
-        for line in (out or "").splitlines():
-            if "pgrep" in line:
-                continue
-            if line.strip():
-                n += 1
-        return n
+        """pgrep -af 命中行数；实现委托 health_local（与 Debug HTTP 共用）。"""
+        from health_local import pgrep_count
+        return pgrep_count(pattern)
 
     def _mapping_proc_count(self):
-        """建图进程数：微雪 gmapping；xdzs_ugv 为 async_slam_toolbox_node。
-
-        禁止裸匹配 ``slam_toolbox``（检查脚本 cmdline 也会命中）。
-        """
-        n = self._pgrep_count("slam_gmapping")
-        if n <= 0:
-            n = self._pgrep_count("gmapping.launch.py")
-        if n <= 0:
-            n = self._pgrep_count("async_slam_toolbox_node")
-        return int(n)
-
-    def _lidar_proc_count(self):
-        """雷达真实节点数（只计 install lib 二进制，不计 ``ros2 run`` 包装行）。
-
-        微雪：``lib/ldlidar/ldlidar_node``；原型机：``lib/ydlidar_ros2_driver/..._node``。
-        旧逻辑用裸 ``ydlidar_ros2_driver_node`` 会把 wrapper+node 计成 2 → 假重复告警。
-        """
-        n = self._pgrep_count("lib/ldlidar/ldlidar_node")
-        if n <= 0:
-            n = self._pgrep_count("/ldlidar/ldlidar_node")
-        if n <= 0:
-            n = self._pgrep_count("lib/ydlidar_ros2_driver/ydlidar_ros2_driver_node")
-        return int(n)
-
-    @staticmethod
-    def _path_exists(path):
-        try:
-            return os.path.exists(path)
-        except Exception:
-            return False
-
-    def _explore_internally_stopped(self):
-        """explore 日志已宣告停止，或卡在等 costmap（TF/odom 断链常见）。"""
-        try:
-            with open("/tmp/explore_lite.log", "r", encoding="utf-8", errors="replace") as f:
-                tail = f.read()[-4000:]
-        except Exception:
-            return False
-        if (
-            "Exploration stopped" in tail
-            or "All frontiers traversed" in tail
-            or "No frontiers found" in tail
-        ):
-            return True
-        # 仅卡在等 costmap：explore_lite 实际文案是 Connected/Exploration started，
-        # 没有 "Moving to frontier"；误用该串会把已连上 Nav2、正在发 goal 的探索判成「空间不足」并杀掉。
-        if "Waiting for costmap" in tail:
-            progressed = (
-                "Connected to move_base" in tail
-                or "Exploration started" in tail
-            )
-            if not progressed:
-                try:
-                    age = time.time() - os.path.getmtime("/tmp/explore_lite.log")
-                except Exception:
-                    age = 0
-                if age >= 12.0:
-                    return True
-        return False
-
-    def _explore_recently_stopped(self, max_age_sec=180):
-        """explore 进程已退，但日志在 max_age_sec 内刚宣告停止（供 exploreStale）。"""
-        try:
-            age = time.time() - os.path.getmtime("/tmp/explore_lite.log")
-        except Exception:
-            return False
-        if age < 0 or age > float(max_age_sec):
-            return False
-        return self._explore_internally_stopped()
+        """建图进程数；实现委托 health_local（与 Debug HTTP 共用）。"""
+        from health_local import mapping_proc_count
+        return mapping_proc_count()
 
     def _halt_after_explore_stop(self):
         """探索自停后取消 Nav2 目标并零速；15s 内最多一次，避免 health 环刷 Cancel。"""
@@ -2986,218 +2855,58 @@ class MqttAgent(object):
             self._stop.wait(5.0)
 
     def build_health_snapshot(self):
-        """机载轻量健康快照（仅 ps/pgrep/文件，禁止 ros2 topic info）。"""
-        ugv = self._pgrep_count("ugv_bringup/ugv_driver")
-        if ugv <= 0:
-            ugv = self._pgrep_count("lib/ugv_bringup/ugv_bringup")
-        bringup = self._pgrep_count("ros2 launch ugv_bringup")
-        lidar_n = self._lidar_proc_count()
-        mapping = self._mapping_proc_count()
-        explore = self._pgrep_count("explore_lite/explore")
-        if explore <= 0:
-            explore = self._pgrep_count("explore_node")
-        # 正式栈是 ugv_nav/nav.launch.py（非 nav2_bringup/navigation_launch.py）
-        nav2 = self._pgrep_count("nav.launch.py")
-        if nav2 <= 0:
-            nav2 = self._pgrep_count("navigation_launch.py")
-        if nav2 <= 0:
-            nav2 = self._pgrep_count("/opt/ros/humble/lib/nav2_")
-        explore_stale = False
-        if explore > 0 and self._explore_internally_stopped():
-            explore_stale = True
-            # GET status 不再 SSH kill：僵死 explore 由 Agent 本地清掉
-            try:
-                subprocess.call(
-                    ["bash", "-lc",
-                     "pkill -9 -f 'explore_lite/explore' 2>/dev/null || true; "
-                     "pkill -9 -f explore_node 2>/dev/null || true"],
-                    timeout=5,
-                )
-            except Exception:
-                pass
-            explore = 0
+        """机载轻量健康快照（仅 ps/pgrep/文件，禁止 ros2 topic info）。
+
+        合成逻辑在 health_local（与 Debug HTTP 同一实现）；本方法只负责：
+        ① explore 自停对账副作用（pkill 僵死进程 + 零速，需 ROS 执行器）
+        ② 组装 Agent 运行时 ctx 传入共享内核。
+        """
+        from health_local import build_health, explore_state, nav2_proc_count
+
+        nav2_n = nav2_proc_count()
+        explore, explore_stale = explore_state(nav2_count=nav2_n)
+        # 探索自停对账：僵死 explore 由 Agent 本地清掉 + 取消目标零速（15s 冷却在 halt 内）
+        if explore_stale:
+            if explore > 0:
+                try:
+                    subprocess.call(
+                        ["bash", "-lc",
+                         "pkill -9 -f 'explore_lite/explore' 2>/dev/null || true; "
+                         "pkill -9 -f explore_node 2>/dev/null || true"],
+                        timeout=5,
+                    )
+                except Exception:
+                    pass
+                explore = 0
             # 保留临时 Nav2，但必须取消目标+零速，否则车会继续开到撞墙
             self._halt_after_explore_stop()
-        elif explore <= 0 and nav2 > 0 and self._explore_recently_stopped():
-            # 进程已退（No frontiers 秒停）时仍要标 stale，否则页面只显示「未开启」无原因
-            explore_stale = True
-            self._halt_after_explore_stop()
-        voltage_ok = True
-        try:
-            v = float((self._last_battery or {}).get("voltage") or 0)
-            if v > 0:
-                voltage_ok = v >= 10.0
-        except Exception:
-            pass
         with self._ros_lock:
             session_local = self._ros_ws is not None
-        dup = ugv >= 2 or lidar_n >= 2 or bringup >= 2
-        health = {
-            "stackReady": bool(ugv > 0 and voltage_ok),
-            "sessionLocal": bool(session_local or self.sim),
-            "dockerRunning": True,
-            "rosbridgePortOpen": True,
-            "ugvDriver": ugv > 0,
-            "ugvDriverCount": int(ugv),
-            "baseNode": self._pgrep_count("base_node") > 0,
-            "madgwick": self._pgrep_count("imu_filter_madgwick") > 0,
-            "odomLive": self._odom_is_live(),
-            "odomAgeMs": self._odom_age_ms(),
-            "odomReviveCount": int(self._odom_revive_count),
-            "amclQuality": self._amcl_quality_level(),
-            "amclCovX": self._amcl_cov_x,
-            "amclCovY": self._amcl_cov_y,
-            "laserFilter": self._pgrep_count("scan_box_filter") > 0,
-            "lidar": lidar_n > 0,
-            "lidarDevPresent": (
-                self._path_exists("/dev/ttyUSB0")
-                or self._path_exists("/dev/ttyACM0")
-                or lidar_n > 0
-            ),
-            "lidarNodeCount": int(lidar_n),
-            "bringupLaunchCount": int(bringup),
-            "jsp": self._pgrep_count("joint_state_publisher") > 0,
-            "jspSourceOk": True,
-            "rsp": self._pgrep_count("robot_state_publisher") > 0,
-            "rf2o": self._pgrep_count("rf2o_laser_odometry") > 0,
-            "mappingRunning": mapping > 0,
-            "exploring": explore > 0 and not explore_stale,
-            "exploreStale": bool(explore_stale),
-            "nav2Running": nav2 > 0,
-            "nav2": nav2 > 0,
-            "amclPub": False,
-            "voltageOk": bool(voltage_ok),
-            "scanPublishers": 1 if lidar_n > 0 else 0,
-            "cmdVelSubscribers": 1 if ugv > 0 else 0,
-            "jointStatesPublishers": 1 if self._pgrep_count("joint_state_publisher") > 0 else 0,
-            "duplicateProcessRisk": bool(dup),
-            "mapPreviewMode": self._map_preview_mode,
-            "mapPreviewPeriodSec": float(self._map_period or 2.0),
-            "liveScan": bool(self._live_scan),
-            "scanUplink": bool(self._want_scan_uplink()),
+        ctx = {
+            "sim": bool(self.sim),
+            "session_local": bool(session_local),
+            # 仅 Agent 侧允许对账写 onboard_state；Debug HTTP 只读
+            "reconcile_status": True,
             "source": "agent-pgrep",
-            "ts": int(time.time() * 1000),
+            "nav2_count": int(nav2_n),
+            "explore_count": int(explore),
+            "explore_stale": bool(explore_stale),
+            "last_battery": self._last_battery,
+            "last_imu": self._last_imu,
+            "last_imu_mono": self._last_imu_mono,
+            "imu_fresh_s": self._imu_fresh_s,
+            "map_preview_mode": self._map_preview_mode,
+            "map_period": self._map_period,
+            "live_scan": self._live_scan,
+            "scan_uplink": self._want_scan_uplink(),
+            "odom_revive_count": self._odom_revive_count,
+            "odom_age_ms": self._odom_age_ms(),
+            "odom_is_live": self._odom_is_live(),
+            "amcl_quality": self._amcl_quality_level(),
+            "amcl_cov_x": self._amcl_cov_x,
+            "amcl_cov_y": self._amcl_cov_y,
         }
-        # 导航升级包版本（供控制页「导航系统版本」）
-        try:
-            from upgrade_local import current_version_info
-
-            health.update(current_version_info())
-        except Exception:
-            pass
-        # 机载权威态：任务忙闲/模式/泊位/Nav2/建图启停（平台启任务优先看这里）
-        try:
-            from onboard_state import (
-                snapshot_for_health,
-                set_nav2_status,
-                get_nav2_status,
-                set_mapping_status,
-                get_mapping_status,
-            )
-            snap = snapshot_for_health()
-            health.update(snap)
-            # 与真实进程对账：仅稳态纠偏；starting/stopping 信任落盘，避免一写「开启中」就被 pgrep 打成失败
-            try:
-                st, _label, _detail = get_nav2_status()
-                nav2_ts = int(health.get("nav2Ts") or 0)
-                age_ms = int(time.time() * 1000) - nav2_ts if nav2_ts > 0 else 0
-                if nav2 > 0 and st in ("stopped", "failed"):
-                    set_nav2_status("running", detail="reconcile:proc_alive")
-                    health["nav2Status"] = "running"
-                    health["nav2StatusLabel"] = "已开启"
-                    health["nav2Running"] = True
-                    health["nav2"] = True
-                elif nav2 <= 0 and st == "running":
-                    set_nav2_status("stopped", detail="reconcile:proc_gone")
-                    health["nav2Status"] = "stopped"
-                    health["nav2StatusLabel"] = "已关闭"
-                    health["nav2Running"] = False
-                    health["nav2"] = False
-                elif nav2 <= 0 and st == "starting" and age_ms > 90000:
-                    # 开启中超过 90s 仍无进程才判失败（冷启雷达/Nav2 常 >10s）
-                    set_nav2_status("failed", detail="reconcile:start_timeout")
-                    health["nav2Status"] = "failed"
-                    health["nav2StatusLabel"] = "失败"
-                    health["nav2Running"] = False
-                    health["nav2"] = False
-                elif nav2 <= 0 and st == "stopping" and age_ms > 60000:
-                    set_nav2_status("stopped", detail="reconcile:stop_timeout")
-                    health["nav2Status"] = "stopped"
-                    health["nav2StatusLabel"] = "已关闭"
-                    health["nav2Running"] = False
-                    health["nav2"] = False
-            except Exception:
-                pass
-            # 建图会话对账（saving 中勿因瞬时 pgrep 抖）
-            try:
-                mst, _mlabel, _mdetail = get_mapping_status()
-                mapping_ts = int(health.get("mappingTs") or 0)
-                mage_ms = int(time.time() * 1000) - mapping_ts if mapping_ts > 0 else 0
-                if mapping > 0 and mst in ("stopped", "failed"):
-                    set_mapping_status("running", detail="reconcile:proc_alive")
-                    health["mappingStatus"] = "running"
-                    health["mappingStatusLabel"] = "建图中"
-                    health["mappingRunning"] = True
-                elif mapping <= 0 and mst == "running":
-                    set_mapping_status("stopped", detail="reconcile:proc_gone")
-                    health["mappingStatus"] = "stopped"
-                    health["mappingStatusLabel"] = "已关闭"
-                    health["mappingRunning"] = False
-                elif mapping <= 0 and mst == "starting" and mage_ms > 90000:
-                    set_mapping_status("failed", detail="reconcile:start_timeout")
-                    health["mappingStatus"] = "failed"
-                    health["mappingStatusLabel"] = "失败"
-                    health["mappingRunning"] = False
-                elif mapping <= 0 and mst == "stopping" and mage_ms > 60000:
-                    set_mapping_status("stopped", detail="reconcile:stop_timeout")
-                    health["mappingStatus"] = "stopped"
-                    health["mappingStatusLabel"] = "已关闭"
-                    health["mappingRunning"] = False
-                # 权威态优先：中间态仍视为 mappingRunning
-                elif mst in ("starting", "stopping", "saving", "running"):
-                    health["mappingRunning"] = True
-            except Exception:
-                pass
-        except Exception:
-            pass
-        # 边缘计划快照摘要
-        try:
-            from plan_snapshot import snapshot_for_health as plan_health
-            health.update(plan_health())
-        except Exception:
-            pass
-        # 近距超声（sensor_hub）：补雷达身后盲区；前端按 present 显隐
-        try:
-            from proximity_local import snapshot_for_health as prox_health
-
-            prox = prox_health()
-            health["proximity"] = prox
-            health["ultrasonicPresent"] = bool(prox.get("present"))
-            health["ultrasonicProximity"] = bool(prox.get("present"))
-        except Exception as e:
-            health["proximity"] = {
-                "present": False,
-                "ok": False,
-                "error": str(e)[:80],
-                "source": "sensor_hub",
-            }
-            health["ultrasonicPresent"] = False
-            health["ultrasonicProximity"] = False
-        # 真 IMU：仅近期有 /imu/ig2/data 帧才 present；无设备前端禁用地平仪
-        imu_age = (time.time() - self._last_imu_mono) if self._last_imu_mono else 1e9
-        imu_ok = bool(self._last_imu) and imu_age <= self._imu_fresh_s
-        health["imuPresent"] = imu_ok
-        health["imu"] = {
-            "present": imu_ok,
-            "topic": "/imu/ig2/data",
-            "ageMs": int(imu_age * 1000) if self._last_imu_mono else None,
-            "source": "ig2",
-        }
-        if imu_ok and isinstance(self._last_imu, dict):
-            health["imu"]["roll"] = self._last_imu.get("roll")
-            health["imu"]["pitch"] = self._last_imu.get("pitch")
-            health["imu"]["yaw"] = self._last_imu.get("yaw")
-        return health
+        return build_health(ctx)
 
     def _on_mapping_status_changed(self, status, label, detail):
         """建图权威态落盘后立即上行。"""
@@ -3877,7 +3586,52 @@ def _ensure_file_stdio():
             pass
 
 
+def _load_debug_console_mqtt_config():
+    """调试台 settings 持久化的 MQTT 配置：文件 > 环境变量 > 内置默认。
+
+    由 debug_console PUT /api/settings/mqtt 写盘（mqtt.json）；Agent 下次启动生效。
+    """
+    candidates = [
+        os.environ.get("DEBUG_CONSOLE_MQTT_CONFIG") or "",
+        os.path.join(_AGENT_DIR, os.pardir, "debug_console", "config", "mqtt.json"),
+        "/home/ws/debug_console/config/mqtt.json",
+        "/home/jetson/robot/debug_console/config/mqtt.json",
+    ]
+    key_map = {
+        "host": "MQTT_HOST",
+        "port": "MQTT_PORT",
+        "username": "MQTT_USERNAME",
+        "password": "MQTT_PASSWORD",
+        "topicPrefix": "MQTT_TOPIC_PREFIX",
+        "sn": "ROBOT_SN",
+        "hwProfile": "ROBOT_HW_PROFILE",
+    }
+    for path in candidates:
+        if not path:
+            continue
+        try:
+            if not os.path.isfile(path):
+                continue
+            with open(path, "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+            if not isinstance(cfg, dict):
+                continue
+            applied = []
+            for k, env_k in key_map.items():
+                v = cfg.get(k)
+                if v in (None, ""):
+                    continue
+                os.environ[env_k] = str(v)
+                applied.append(env_k)
+            print("[agent] mqtt config from %s → %s"
+                  % (path, ",".join(applied) or "nothing"))
+            return
+        except Exception as e:
+            print("[agent] mqtt config read skip %s: %s" % (path, e))
+
+
 def main():
+    _load_debug_console_mqtt_config()
     p = argparse.ArgumentParser(description="ROS2 机载 MQTT Agent M1+M2")
     p.add_argument("--sn", default=env("ROBOT_SN", "1"), help="robotSn")
     p.add_argument("--host", default=env("MQTT_HOST", "47.115.129.167"))

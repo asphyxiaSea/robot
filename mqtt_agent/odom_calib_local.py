@@ -12,11 +12,21 @@ import os
 import subprocess
 import time
 
-CALIB_PATH = "/home/ws/mqtt_agent/odom_calib.json"
+# 真机默认路径；开发机/探针可用 XDZS_ODOM_CALIB_PATH 覆盖
+_DEFAULT_CALIB_PATH = "/home/ws/mqtt_agent/odom_calib.json"
 DEFAULT_SEP = 0.175
 DEFAULT_SCALE = 1.0
 SEP_MIN, SEP_MAX = 0.10, 0.50
 SCALE_MIN, SCALE_MAX = 0.50, 1.50
+
+
+def _calib_path():
+    """落盘路径：env 优先（探针临时文件），否则机载默认。"""
+    return os.environ.get("XDZS_ODOM_CALIB_PATH") or _DEFAULT_CALIB_PATH
+
+
+# 兼容旧引用名（只读当前有效路径的快照；写请用 _calib_path()）
+CALIB_PATH = _DEFAULT_CALIB_PATH
 
 
 def _ros_domain():
@@ -52,10 +62,11 @@ def load_calib():
         "wheelSeparation": DEFAULT_SEP,
         "wheelTravelScale": DEFAULT_SCALE,
     }
-    if not os.path.isfile(CALIB_PATH):
+    path = _calib_path()
+    if not os.path.isfile(path):
         return out
     try:
-        with open(CALIB_PATH, "r") as f:
+        with open(path, "r") as f:
             raw = json.load(f)
         if isinstance(raw, dict):
             if "wheelSeparation" in raw:
@@ -90,15 +101,16 @@ def save_calib(wheel_separation, wheel_travel_scale):
         "wheelTravelScale": scale,
         "updatedAt": int(time.time()),
     }
+    path = _calib_path()
     try:
-        d = os.path.dirname(CALIB_PATH)
+        d = os.path.dirname(path)
         if d and not os.path.isdir(d):
             os.makedirs(d)
-        tmp = CALIB_PATH + ".tmp"
+        tmp = path + ".tmp"
         with open(tmp, "w") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
             f.write("\n")
-        os.replace(tmp, CALIB_PATH)
+        os.replace(tmp, path)
     except Exception as e:
         return False, "写盘失败: " + str(e)
     return True, data
@@ -211,14 +223,17 @@ def get_odom_calib(payload=None):
         "wheelTravelScale": cal["wheelTravelScale"],
         "liveWheelSeparation": live_sep,
         "liveWheelTravelScale": live_scale,
-        "file": CALIB_PATH,
+        "file": _calib_path(),
         "hint": "几何轮距建议 0.175；直线偏长可把 wheelTravelScale 调到约 0.85",
     }
     return True, json.dumps(body, ensure_ascii=False)
 
 
 def set_odom_calib(payload=None):
-    """写入标定并热启 base_node。"""
+    """写入标定并热启 base_node。
+
+    开发机/探针：设 XDZS_ODOM_CALIB_SKIP_RESTART=1 只落盘不热启（无 ROS 时避免 pkill 失败）。
+    """
     payload = payload or {}
     cal = load_calib()
     sep = payload.get("wheelSeparation", cal["wheelSeparation"])
@@ -226,6 +241,13 @@ def set_odom_calib(payload=None):
     ok, res = save_calib(sep, scale)
     if not ok:
         return False, str(res)
+    if os.environ.get("XDZS_ODOM_CALIB_SKIP_RESTART") == "1":
+        return True, json.dumps({
+            "wheelSeparation": res["wheelSeparation"],
+            "wheelTravelScale": res["wheelTravelScale"],
+            "applied": False,
+            "message": "已落盘（SKIP_RESTART=1，未热启 base_node）",
+        }, ensure_ascii=False)
     ok2, applied = restart_base_node_with_calib()
     if not ok2:
         return False, "落盘成功但热启失败"

@@ -222,6 +222,8 @@ def snapshot_for_health():
         "missionId": str(m.get("missionId") or ""),
         "taskName": str(m.get("taskName") or ""),
         "mapId": str(m.get("mapId") or h.get("mapId") or n2.get("mapId") or ""),
+        # 当前导航用地图目录（map_list 下）；调试台/控制页应对齐此权威
+        "mapDir": str(n2.get("mapDir") or ""),
         "homeX": float(h.get("x") or 0.0),
         "homeY": float(h.get("y") or 0.0),
         "homeTheta": float(h.get("theta") or 0.0),

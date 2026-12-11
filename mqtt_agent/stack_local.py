@@ -105,6 +105,7 @@ ALLOWED = frozenset(
         "ensureChassis",
         "lidarStart",
         "lidarStop",
+        "lidarRestart",
         "startNav2",
         "stopNav2",
         "startMapping",
@@ -511,10 +512,11 @@ def _ensure_lidar_static_tf():
 
 
 def ensure_driver_and_rosbridge():
-    """只保 ugv_driver + TCP:9090 rosbridge；不碰 base_node（冷启 Agent 用）。
+    """只保 ugv_driver + rosbridge；不碰 base_node（冷启 Agent 用）。
 
-    判活以 TCP 为准；禁止裸 pgrep 匹配 agent --rosbridge。
-    脚本由本进程写盘再 bash 执行，避免 bash -c 字面量含 ugv_driver 假 CHASSIS_OK。
+    判活：TCP:9090 **且** WebSocket 握手成功。仅 TCP 时可能是僵死
+   （大量 CLOSE-WAIT，WS 超时）——现场表现为传感器全无上行。
+    禁止裸 pgrep 匹配 agent --rosbridge。
     """
     path = "/tmp/_ensure_drv_rb.sh"
     body = (
@@ -536,6 +538,37 @@ _drv_alive() {
   done
   return 1
 }
+_rb_ws_ok() {
+  # TCP 在听不够：僵死时仍 LISTEN 但 handshake 超时
+  python3 - <<'PY'
+import sys
+try:
+    import websocket
+    ws = websocket.create_connection("ws://127.0.0.1:9090", timeout=3)
+    ws.close()
+    sys.exit(0)
+except Exception:
+    sys.exit(1)
+PY
+}
+_rb_closewait_storm() {
+  n=$(ss -ntp 2>/dev/null | grep ":9090" | grep -c CLOSE-WAIT || echo 0)
+  [ "${n:-0}" -ge 8 ]
+}
+_rb_kill() {
+  pkill -9 -f rosbridge_websocket 2>/dev/null || true
+  pkill -9 -f "rosbridge_server" 2>/dev/null || true
+  sleep 1
+  for p in $(ss -lntp 2>/dev/null | grep ":9090" | sed -n "s/.*pid=\([0-9]*\).*/\1/p"); do
+    kill -9 "$p" 2>/dev/null || true
+  done
+  sleep 1
+}
+_rb_launch() {
+  nohup setsid ros2 launch rosbridge_server rosbridge_websocket_launch.xml \
+    port:=9090 address:=0.0.0.0 </dev/null >/tmp/rosbridge.log 2>&1 &
+  sleep 4
+}
 if _drv_alive; then
   echo CHASSIS_OK
 else
@@ -550,13 +583,17 @@ else
     tail -n 20 /tmp/ugv_driver.log 2>/dev/null || true
   fi
 fi
-if (echo >/dev/tcp/127.0.0.1/9090) 2>/dev/null; then
+if (echo >/dev/tcp/127.0.0.1/9090) 2>/dev/null && _rb_ws_ok; then
   echo RB_OK
+elif (echo >/dev/tcp/127.0.0.1/9090) 2>/dev/null; then
+  # TCP 假活 / CLOSE-WAIT 风暴 → 硬重启
+  if _rb_closewait_storm; then echo RB_CLOSEWAIT_STORM; else echo RB_WS_DEAD; fi
+  _rb_kill
+  _rb_launch
+  if _rb_ws_ok; then echo RB_RELAUNCHED; else echo RB_FAIL; tail -n 40 /tmp/rosbridge.log 2>/dev/null || true; fi
 else
-  nohup ros2 launch rosbridge_server rosbridge_websocket_launch.xml \
-    port:=9090 address:=0.0.0.0 >/tmp/rosbridge.log 2>&1 &
-  sleep 4
-  if (echo >/dev/tcp/127.0.0.1/9090) 2>/dev/null; then
+  _rb_launch
+  if _rb_ws_ok; then
     echo RB_LAUNCHED
   else
     echo RB_FAIL
@@ -977,6 +1014,21 @@ def _lidar_start_xdzs():
     parts.append(str(msg_r or ("HEADING_FAIL" if not ok_r else "")))
     ok = _ydlidar_running()
     return ok, "\n".join(p for p in parts if p).strip()
+
+
+def lidar_restart():
+    """强制停再启：进程僵死（Device is not open）时 lidarStart 会 YD_ALREADY 空转。
+
+    现场表现：health.lidar=true、有 ydlidar 进程，但 /scan 无频率。调试台「开启雷达」不够，须本动作。
+    """
+    ok_stop, msg_stop = lidar_stop()
+    time.sleep(1.0)
+    ok_start, msg_start = lidar_start()
+    parts = [
+        "STOP:%s" % (msg_stop or ("ok" if ok_stop else "fail")),
+        "START:%s" % (msg_start or ("ok" if ok_start else "fail")),
+    ]
+    return bool(ok_start), "\n".join(parts)
 
 
 def lidar_stop():
@@ -1879,6 +1931,8 @@ def execute(action, payload=None, sim=False):
             return lidar_start()
         if action == "lidarStop":
             return lidar_stop()
+        if action == "lidarRestart":
+            return lidar_restart()
         if action == "startNav2":
             return start_nav2(payload or {})
         if action == "stopNav2":

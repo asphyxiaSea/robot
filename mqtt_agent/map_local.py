@@ -19,7 +19,7 @@ except ImportError:
 
 MAP_LIST_BASE = "/home/ws/ugv_ws/src/ugv_main/ugv_nav/maps/map_list"
 
-ALLOWED = frozenset(["pushMap", "listMaps", "deleteMap", "pullMap"])
+ALLOWED = frozenset(["pushMap", "listMaps", "deleteMap", "pullMap", "occupancyEdit"])
 
 
 def _safe_dir(name):
@@ -32,6 +32,131 @@ def _safe_dir(name):
     if not re.match(r"^[A-Za-z0-9._\-]+$", n):
         return None
     return n
+
+
+def _parse_p5_wh(data):
+    """解析 P5 PGM 头，返回 (w, h, data_offset)；失败返回 None。"""
+    if not data or not isinstance(data, (bytes, bytearray)):
+        return None
+    if len(data) < 8 or data[0:2] != b"P5":
+        return None
+    pos = [2]
+    n = len(data)
+
+    def skip_ws_comment():
+        i = pos[0]
+        while i < n:
+            c = data[i]
+            if c in (32, 9, 10, 13):
+                i += 1
+                continue
+            if c == 35:  # '#'
+                while i < n and data[i] not in (10, 13):
+                    i += 1
+                continue
+            break
+        pos[0] = i
+
+    def read_token():
+        skip_ws_comment()
+        i = pos[0]
+        s = i
+        while i < n and data[i] not in (32, 9, 10, 13, 35):
+            i += 1
+        pos[0] = i
+        if s == i:
+            return None
+        try:
+            return data[s:i].decode("ascii")
+        except Exception:
+            return None
+
+    w_s = read_token()
+    h_s = read_token()
+    mv_s = read_token()
+    if not w_s or not h_s or not mv_s:
+        return None
+    try:
+        w = int(w_s)
+        h = int(h_s)
+        mv = int(mv_s)
+    except Exception:
+        return None
+    if w <= 0 or h <= 0 or mv <= 0 or mv > 255:
+        return None
+    i = pos[0]
+    if i < n and data[i] in (32, 9, 10, 13):
+        i += 1
+    if i + (w * h) > n:
+        return None
+    return w, h, i
+
+
+def occupancy_edit(payload, sim=False):
+    """用前端导出的 P5 PGM 覆盖 map_list/{dir}/map.pgm（不改 yaml/origin/resolution）。
+
+    payload: dir + pgmBytes（bytes）；尺寸须与现有 map.pgm 一致。
+    """
+    payload = payload or {}
+    dir_name = _safe_dir(payload.get("dir"))
+    pgm_bytes = payload.get("pgmBytes") or payload.get("pgm_bytes")
+    if not dir_name:
+        return False, "dir required/invalid"
+    if not isinstance(pgm_bytes, (bytes, bytearray)) or len(pgm_bytes) < 16:
+        return False, "pgmBytes required"
+    parsed = _parse_p5_wh(bytes(pgm_bytes))
+    if not parsed:
+        return False, "invalid P5 PGM"
+    w, h, _off = parsed
+    map_dir = os.path.join(MAP_LIST_BASE, dir_name)
+    pgm_path = os.path.join(map_dir, "map.pgm")
+    yaml_path = os.path.join(map_dir, "map.yaml")
+    if sim:
+        return True, json.dumps(
+            {"sim": True, "dir": dir_name, "w": w, "h": h}, ensure_ascii=False
+        )
+    if not os.path.isfile(pgm_path) or not os.path.isfile(yaml_path):
+        return False, "local map missing: " + map_dir
+    try:
+        with open(pgm_path, "rb") as f:
+            old = f.read()
+        old_wh = _parse_p5_wh(old)
+        if not old_wh:
+            return False, "existing map.pgm unreadable"
+        ow, oh, _ = old_wh
+        if ow != w or oh != h:
+            return False, "size mismatch: %dx%d vs existing %dx%d" % (w, h, ow, oh)
+        tmp = pgm_path + ".tmp"
+        bak = pgm_path + ".bak"
+        with open(tmp, "wb") as f:
+            f.write(bytes(pgm_bytes))
+            f.flush()
+            os.fsync(f.fileno())
+        # 保留一份 .bak，yaml 不动（origin/resolution 权威）
+        try:
+            if os.path.isfile(pgm_path):
+                if os.path.isfile(bak):
+                    os.remove(bak)
+                os.replace(pgm_path, bak)
+        except Exception:
+            pass
+        os.replace(tmp, pgm_path)
+        print(
+            "[map_local] occupancyEdit ok dir=%s %dx%d bytes=%d"
+            % (dir_name, w, h, len(pgm_bytes))
+        )
+        return True, json.dumps(
+            {"dir": dir_name, "w": w, "h": h, "bytes": len(pgm_bytes)},
+            ensure_ascii=False,
+        )
+    except Exception as e:
+        try:
+            if os.path.isfile(pgm_path + ".tmp"):
+                os.remove(pgm_path + ".tmp")
+        except Exception:
+            pass
+        print("[map_local] occupancyEdit fail dir=%s err=%s" % (dir_name, e))
+        return False, "occupancyEdit failed: " + str(e)
 
 
 def _no_proxy_env(base=None):
@@ -249,15 +374,59 @@ def push_map(payload, sim=False):
         return False, "下发失败，请稍后重试"
 
 
+def _quick_yaml_meta(yaml_path):
+    """轻量读 resolution / origin（不依赖 PyYAML）。"""
+    res, ox, oy = 0.05, 0.0, 0.0
+    try:
+        with open(yaml_path, "rb") as f:
+            text = f.read(2048).decode("utf-8", "replace")
+        import re
+        m = re.search(r"resolution:\s*([-\d.eE]+)", text)
+        if m:
+            res = float(m.group(1))
+        m = re.search(
+            r"origin:\s*\[\s*([-\d.eE]+)\s*,\s*([-\d.eE]+)", text
+        )
+        if m:
+            ox, oy = float(m.group(1)), float(m.group(2))
+    except Exception:
+        pass
+    return res, ox, oy
+
+
+def _quick_pgm_wh(pgm_path):
+    """只读 P5 头拿宽高，避免整文件进内存。"""
+    try:
+        with open(pgm_path, "rb") as f:
+            head = f.read(128)
+        if not head.startswith(b"P5"):
+            return 0, 0
+        import re
+        # 跳过注释行后取 w h maxval
+        m = re.search(
+            br"^P5(?:\r?\n|\s)+(?:#[^\n]*\n)*(?:\s*)(\d+)\s+(\d+)\s+(\d+)",
+            head,
+            re.M,
+        )
+        if not m:
+            return 0, 0
+        return int(m.group(1)), int(m.group(2))
+    except Exception:
+        return 0, 0
+
+
 def list_maps(payload=None, sim=False):
-    """列出 map_list 下目录名。"""
+    """列出 map_list（mtime 新→旧）。msg 为 JSON：优先 items[]，兼容 dirs[]。"""
     if sim:
-        return True, json.dumps(["sim_map"], ensure_ascii=False)
+        return True, json.dumps(
+            {"dirs": ["sim_map"], "items": [{"dir": "sim_map", "mtimeMs": 0}]},
+            ensure_ascii=False,
+        )
     try:
         if not os.path.isdir(MAP_LIST_BASE):
-            return True, "[]"
-        names = []
-        for name in sorted(os.listdir(MAP_LIST_BASE)):
+            return True, json.dumps({"dirs": [], "items": []}, ensure_ascii=False)
+        entries = []
+        for name in os.listdir(MAP_LIST_BASE):
             path = os.path.join(MAP_LIST_BASE, name)
             if not os.path.isdir(path):
                 continue
@@ -265,9 +434,39 @@ def list_maps(payload=None, sim=False):
                 continue
             pgm = os.path.join(path, "map.pgm")
             yaml = os.path.join(path, "map.yaml")
-            if os.path.isfile(pgm) and os.path.isfile(yaml):
-                names.append(name)
-        return True, json.dumps(names, ensure_ascii=False)
+            if not (os.path.isfile(pgm) and os.path.isfile(yaml)):
+                continue
+            try:
+                mt = max(
+                    os.path.getmtime(path),
+                    os.path.getmtime(pgm),
+                    os.path.getmtime(yaml),
+                )
+                pgm_sz = os.path.getsize(pgm)
+            except Exception:
+                mt, pgm_sz = 0.0, 0
+            res, ox, oy = _quick_yaml_meta(yaml)
+            w, h = _quick_pgm_wh(pgm)
+            entries.append(
+                {
+                    "dir": name,
+                    "mtimeMs": int(mt * 1000),
+                    "pgmBytes": int(pgm_sz),
+                    "w": int(w or 0),
+                    "h": int(h or 0),
+                    "res": float(res),
+                    "ox": float(ox),
+                    "oy": float(oy),
+                }
+            )
+        entries.sort(
+            key=lambda it: (it.get("mtimeMs") or 0, it.get("dir") or ""),
+            reverse=True,
+        )
+        names = [it["dir"] for it in entries]
+        return True, json.dumps(
+            {"dirs": names, "items": entries}, ensure_ascii=False
+        )
     except Exception as e:
         return False, "listMaps failed: " + str(e)
 
@@ -337,4 +536,6 @@ def execute(action, payload=None, sim=False):
         return delete_map(payload, sim=sim)
     if action == "pullMap":
         return pull_map(payload, sim=sim)
+    if action == "occupancyEdit":
+        return occupancy_edit(payload, sim=sim)
     return False, "unhandled: " + action

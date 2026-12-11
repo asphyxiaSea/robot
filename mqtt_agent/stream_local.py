@@ -1118,39 +1118,28 @@ def start_push(payload, sim=False):
             if not os.path.isfile(font):
                 font = "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
             parts = []
-            y_expr = "h-th-16"
-            # 自下而上：时间 → 分辨率 → 水印
+            font_pfx = ("fontfile=%s:" % font) if os.path.isfile(font) else ""
+            # 左上角自上而下：水印 → 分辨率 → 时间（与海康 OpenCV 叠字一致）
+            y_cursor = 16
+            if watermark:
+                parts.append(
+                    "drawtext=%sfontsize=22:fontcolor=yellow:box=1:boxcolor=black@0.65:"
+                    "x=16:y=%s:text='%s'"
+                    % (font_pfx, y_cursor, watermark)
+                )
+                y_cursor += 32
+            if overlay_res:
+                parts.append(
+                    "drawtext=%sfontsize=22:fontcolor=yellow:box=1:boxcolor=black@0.65:"
+                    "x=16:y=%s:text='%dx%d'"
+                    % (font_pfx, y_cursor, width, height)
+                )
+                y_cursor += 32
             if overlay_time:
                 parts.append(
                     "drawtext=%sfontsize=22:fontcolor=yellow:box=1:boxcolor=black@0.65:"
-                    "x=w-tw-16:y=%s:text='%%{localtime}'"
-                    % (("fontfile=%s:" % font) if os.path.isfile(font) else "", y_expr)
-                )
-            if overlay_res:
-                # 叠在时间上方一行
-                y2 = "h-th-48" if overlay_time else y_expr
-                parts.append(
-                    "drawtext=%sfontsize=22:fontcolor=yellow:box=1:boxcolor=black@0.65:"
-                    "x=w-tw-16:y=%s:text='%dx%d'"
-                    % (
-                        ("fontfile=%s:" % font) if os.path.isfile(font) else "",
-                        y2,
-                        width,
-                        height,
-                    )
-                )
-            if watermark:
-                y3 = "h-th-80" if (overlay_time and overlay_res) else (
-                    "h-th-48" if (overlay_time or overlay_res) else y_expr
-                )
-                parts.append(
-                    "drawtext=%sfontsize=22:fontcolor=yellow:box=1:boxcolor=black@0.65:"
-                    "x=w-tw-16:y=%s:text='%s'"
-                    % (
-                        ("fontfile=%s:" % font) if os.path.isfile(font) else "",
-                        y3,
-                        watermark,
-                    )
+                    "x=16:y=%s:text='%%{localtime}'"
+                    % (font_pfx, y_cursor)
                 )
             if parts:
                 cmd.extend(["-vf", ",".join(parts)])

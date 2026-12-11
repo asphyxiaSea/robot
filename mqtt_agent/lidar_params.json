@@ -1,0 +1,8 @@
+{
+  "ignore_array": "-180, -125, 115, 180",
+  "angle_min": -180.0,
+  "angle_max": 180.0,
+  "range_min": 0.01,
+  "range_max": 64.0,
+  "frequency": 10.0
+}

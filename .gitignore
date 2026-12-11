@@ -90,3 +90,28 @@ logs/
 /depth_ws/metric_depth/train.py
 /depth_ws/**/checkpoints/
 /depth_ws/test_output/
+
+# Image files
+*.[pP][nN][gG]
+*.[jJ][pP][gG]
+*.[jJ][pP][eE][gG]
+*.[jJ][fF][iI][fF]
+*.[gG][iI][fF]
+*.[wW][eE][bB][pP]
+*.[sS][vV][gG]
+*.[sS][vV][gG][zZ]
+*.[bB][mM][pP]
+*.[tT][iI][fF]
+*.[tT][iI][fF][fF]
+*.[iI][cC][oO]
+*.[aA][vV][iI][fF]
+*.[hH][eE][iI][cC]
+*.[hH][eE][iI][fF]
+*.[jJ][xX][lL]
+*.[pP][bB][mM]
+*.[pP][gG][mM]
+*.[pP][pP][mM]
+*.[pP][nN][mM]
+
+# Local debug console
+/debug_console/

@@ -1176,6 +1176,26 @@ def rollback_nav(payload, progress=None, sim=False):
     return True, json.dumps(report, ensure_ascii=False)
 
 
+def _cross_process_lock():
+    """安装/回滚跨进程互斥（MQTT Agent 与 Debug HTTP 双入口共用）。
+
+    返回持有锁的文件对象（须在 finally 中 close 释放）；非 POSIX 平台返回 None
+    （开发机无真实安装，降级为进程内不互斥）。
+    """
+    lock_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             ".upgrade.lock")
+    try:
+        import fcntl
+    except ImportError:
+        return None
+    try:
+        fh = open(lock_path, "a+")
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fh
+    except Exception:
+        return None
+
+
 def execute(action, payload, progress=None, sim=False):
     action = str(action or "").strip()
     if action not in ALLOWED:
@@ -1183,8 +1203,23 @@ def execute(action, payload, progress=None, sim=False):
     if action == "queryVersion":
         info = current_version_info()
         return True, json.dumps(info, ensure_ascii=False)
-    if action == "installNav":
-        return install_nav(payload or {}, progress=progress, sim=sim)
-    if action == "rollbackNav":
-        return rollback_nav(payload or {}, progress=progress, sim=sim)
+    if action in ("installNav", "rollbackNav"):
+        lock = _cross_process_lock()
+        if lock is None and os.name == "posix":
+            return False, "另一升级进行中（文件锁被占）"
+        try:
+            if action == "installNav":
+                return install_nav(payload or {}, progress=progress, sim=sim)
+            return rollback_nav(payload or {}, progress=progress, sim=sim)
+        finally:
+            if lock is not None:
+                try:
+                    import fcntl
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                except Exception:
+                    pass
+                try:
+                    lock.close()
+                except Exception:
+                    pass
     return False, "unknown action"

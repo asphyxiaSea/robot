@@ -5,6 +5,7 @@
 ``prefer_direct=True``：朝向目标 → 直线控制贴近 → 拧正朝向。
 
 远距（> assist_nav_m）可先试一次 Nav2 粗拉近；失败仍继续直控，不因膨胀直接判死。
+近距大航向：先倒退拉开再拧正（禁止只原地转、不敢退）。
 禁止：大航向开环拧头（超过 max_open_loop_yaw 则失败）；依赖平台 MQTT 高频拧速。
 """
 from __future__ import print_function
@@ -241,10 +242,11 @@ def _direct_approach(
     progress=None,
     abort_check=None,
 ):
-    """纯控制贴靠：先朝向目标点，再前进，最后拧到目标 yaw。
+    """纯控制贴靠：远距对准前进；近距纠横向；大航向则先退后拉开再拧正。
 
-    近距必须继续纠横向 fy；旧逻辑近距只沿车头蠕动（ang=0），Y 偏十几厘米永远贴不进。
-    dock_tol 对齐普维 0.05m 时，远/近切换用固定下限，避免过早进入「只拧 yaw」区。
+    现场（平面已到 yawErr≈70°+）：旧逻辑近距 ``yaw_first`` 把 lin 锁 0，只原地拧头，
+    表现为「在泊位旁来回转、不敢退后」直至超时。现行：空间不够时强制车体倒退拉开，
+    再对齐航向后重新蠕动贴靠。对接直控不走 costmap，与膨胀半径无关。
     """
     def prog(stage, msg=""):
         if callable(progress):
@@ -270,6 +272,12 @@ def _direct_approach(
     # 远距对准+前进；近距精贴。下限 0.20m，避免 dock_tol=0.05 时几乎全程走近距分支
     approach_switch = max(0.20, float(dock_tol) * 3.0)
     lat_eps = max(0.015, float(dock_tol) * 0.5)
+    # 大航向时先退到该距离再拧头，避免贴在泊位上空转
+    retreat_clear_m = max(0.38, float(approach_switch) + 0.12)
+    yaw_first = max(0.35, float(yaw_tol) * 3.0)
+    dt = 0.08
+    spin_stall_s = 0.0
+    last_yaw_abs = None
 
     prog("direct", "dist=%.3f tol=%.3f" % (dist, float(dock_tol)))
     deadline = time.time() + float(fine_timeout_s)
@@ -294,12 +302,24 @@ def _direct_approach(
         fx = math.cos(heading) * dx + math.sin(heading) * dy
         fy = -math.sin(heading) * dx + math.cos(heading) * dy
         yaw_err = _norm(theta - heading)
+        yaw_abs = abs(yaw_err)
         bear = _bearing(p["x"], p["y"], x, y)
         face_err = _norm(bear - heading)
 
+        # 拧头无进展累计：用于触发强制退后（AMCL 抖动时避免干转）
+        if yaw_abs > yaw_first:
+            if last_yaw_abs is not None and yaw_abs > (last_yaw_abs - 0.03):
+                spin_stall_s += dt
+            else:
+                spin_stall_s = 0.0
+            last_yaw_abs = yaw_abs
+        else:
+            spin_stall_s = 0.0
+            last_yaw_abs = yaw_abs
+
         if dist > approach_switch:
-            # 先对准目标方位再前进（普维式贴桩，不跑 costmap）
-            if abs(face_err) > 0.20:
+            # 先对准目标方位再前进（普维式贴桩，不跑 costmap）；允许倒车修正过冲
+            if abs(face_err) > 0.20 and fx >= 0.0:
                 ang = max(-0.45, min(0.45, 0.9 * face_err))
                 cmd_vel(0.0, ang)
             else:
@@ -307,31 +327,51 @@ def _direct_approach(
                 ang = max(-0.35, min(0.35, 0.9 * fy))
                 cmd_vel(lin, ang)
         else:
-            # 近距大航向误差：先原地拧到目标 theta，再纠横向/蠕动。
-            # 否则 fy 优先时会边平移边拧，现场易螺旋远离（曾到 7cm 后又漂到 21cm/145°）。
-            yaw_first = max(0.35, float(yaw_tol) * 3.0)
-            if abs(yaw_err) > yaw_first:
+            # 近距大航向：空间不足或干转无进展 → 车体倒退拉开，边退边拧
+            # （旧 yaw_first 锁 lin=0 → 现场「只转不退」）
+            need_retreat = yaw_abs > yaw_first and (
+                dist < retreat_clear_m
+                or spin_stall_s >= 2.0
+                or (abs(fy) > 0.10 and yaw_abs > 0.60)
+            )
+            if need_retreat and dist < retreat_clear_m:
+                # 优先车体倒退（差速最稳）；同步收敛目标朝向
+                lin = -0.12
+                # 目标已在车尾侧时略加大退速，尽快离开贴脸区
+                if fx < -0.02:
+                    lin = -0.14
+                ang = max(-0.50, min(0.50, 1.0 * yaw_err))
+                cmd_vel(lin, ang)
+                prog(
+                    "direct_retreat",
+                    "dist=%.3f yaw=%.1f stall=%.1f" % (dist, math.degrees(yaw_abs), spin_stall_s),
+                )
+            elif yaw_abs > yaw_first:
+                # 已拉开足够距离：原地拧到接近目标朝向
                 ang = max(-0.55, min(0.55, 1.25 * yaw_err))
                 cmd_vel(0.0, ang)
-            elif dist <= float(dock_tol) and abs(yaw_err) > yaw_tol:
+            elif dist <= float(dock_tol) and yaw_abs > yaw_tol:
                 ang = max(-0.50, min(0.50, 1.2 * yaw_err))
-                cmd_vel(0.0, ang)
+                # 平面已进容差仍偏航：允许微退再拧，避免贴死拧不动感
+                lin = -0.04 if yaw_abs > (yaw_tol * 4.0) else 0.0
+                cmd_vel(lin, ang)
             elif abs(fy) > lat_eps:
                 ang = max(-0.40, min(0.40, 1.6 * fy))
                 lin = 0.0
-                if abs(face_err) < 0.40 and abs(fx) > 0.02:
-                    lin = max(-0.08, min(0.08, 0.35 * fx))
+                # 横向纠偏时恢复倒车权限（过冲/斜靠必须能退）
+                if abs(fx) > 0.02 and abs(face_err) < 0.70:
+                    lin = max(-0.12, min(0.10, 0.40 * fx))
                 cmd_vel(lin, ang)
-            elif abs(yaw_err) > yaw_tol:
+            elif yaw_abs > yaw_tol:
                 ang = max(-0.45, min(0.45, 1.1 * yaw_err))
                 cmd_vel(0.0, ang)
             elif dist > dock_tol:
-                lin = max(-0.08, min(0.08, 0.45 * fx))
+                lin = max(-0.12, min(0.10, 0.45 * fx))
                 ang = max(-0.25, min(0.25, 1.0 * fy))
                 cmd_vel(lin, ang)
             else:
                 cmd_vel(0.0, 0.0)
-        time.sleep(0.08)
+        time.sleep(dt)
 
     cmd_vel(0.0, 0.0)
     p = get_pose()

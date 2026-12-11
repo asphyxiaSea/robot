@@ -42,6 +42,8 @@ HTTP_TIMEOUT_S = float(os.environ.get("XDZS_PROX_HTTP_TIMEOUT_S", "0.6") or 0.6)
 
 _lock = threading.RLock()
 _cache = {"mono": 0.0, "payload": None}
+# 落盘文件 mtime：跨进程（调试台写 → Agent 读）按 mtime 热读，保证两边 runtime 同源
+_file_mtime = {"v": 0.0}
 _runtime = {
     "warnMm": _DEFAULT_WARN_MM,
     "stopMm": _DEFAULT_STOP_MM,
@@ -49,6 +51,40 @@ _runtime = {
     "gateEnabled": _DEFAULT_GATE,
     "gateForward": _DEFAULT_GATE_FORWARD,
 }
+
+
+def _reload_if_stale_locked():
+    """持锁调用：落盘文件比本进程已知 mtime 新则重读（跨进程写入可见）。"""
+    try:
+        mtime = os.path.getmtime(PARAMS_PATH)
+    except OSError:
+        return
+    if mtime <= float(_file_mtime["v"] or 0.0) + 0.001:
+        return
+    try:
+        with open(PARAMS_PATH, "r") as f:
+            raw = json.load(f)
+        if not isinstance(raw, dict):
+            _file_mtime["v"] = mtime
+            return
+        warn_i = _clamp_int(raw.get("warnMm"), 50, 5000, _runtime["warnMm"])
+        stop_i = _clamp_int(raw.get("stopMm"), 30, 2000, _runtime["stopMm"])
+        if stop_i > warn_i:
+            stop_i = warn_i
+        _runtime["warnMm"] = warn_i
+        _runtime["stopMm"] = stop_i
+        _runtime["warnScale"] = _clamp_float(
+            raw.get("warnScale"), 0.05, 1.0, _runtime["warnScale"]
+        )
+        _runtime["gateEnabled"] = _as_bool(raw.get("gateEnabled"), _runtime["gateEnabled"])
+        _runtime["gateForward"] = _as_bool(
+            raw.get("gateForward"), _runtime["gateForward"]
+        )
+        _cache["payload"] = None
+        _cache["mono"] = 0.0
+        _file_mtime["v"] = mtime
+    except Exception:
+        pass
 
 
 def _clamp_int(v, lo, hi, default):
@@ -89,8 +125,9 @@ def _as_bool(v, default=True):
 
 
 def get_params():
-    """当前生效的闸门参数（拷贝）。"""
+    """当前生效的闸门参数（拷贝）；落盘文件更新则先热读（跨进程同源）。"""
     with _lock:
+        _reload_if_stale_locked()
         return dict(_runtime)
 
 
@@ -112,6 +149,10 @@ def _write_file(params):
             json.dump(params, f, ensure_ascii=False, indent=2)
             f.write("\n")
         os.replace(tmp, PARAMS_PATH)
+        try:
+            _file_mtime["v"] = os.path.getmtime(PARAMS_PATH)
+        except OSError:
+            pass
         return True, ""
     except Exception as e:
         return False, str(e)[:120]

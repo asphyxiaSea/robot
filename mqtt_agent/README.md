@@ -1,10 +1,13 @@
 # 机载 MQTT Agent（M1 上行 + M2 下行 + M3 stack + 推流 stream）
 
-对齐：
-- `docs/ROS2机载MQTT-M1实现切片.md`
-- `docs/ROS2机载MQTT-M2实现切片.md`
-- `docs/ROS2机载MQTT-M3实现切片.md`
-- `docs/ROS2机载摄像头推流-M1实现切片.md`
+对齐（现行）：
+- `docs/ROS2机载MQTT通信架构.md`
+- `docs/ROS2机器人通信与摄像头推流.md`
+- `docs/handoff/CURRENT.md`
+
+历史实现切片（已归档，勿当现行入口）：
+- `docs/archive/2026-12-10-obsolete/ROS2机载MQTT-M{1–3}实现切片.md`
+- `docs/archive/2026-12-10-obsolete/ROS2机载摄像头推流-M1实现切片.md`
 
 ## 安装
 
