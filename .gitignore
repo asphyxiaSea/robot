@@ -70,7 +70,23 @@ logs/
 # Runtime lock
 /scripts/.start_robot.lock
 
-# Depth Anything V2 upstream source and local artifacts
+# Depth Anything V2 upstream demos, training files and local artifacts
 /depth_ws/depth_anything_v2/
+/depth_ws/assets/
+/depth_ws/DA-2K.md
+/depth_ws/README.md
+/depth_ws/app.py
+/depth_ws/run.py
+/depth_ws/run_video.py
+/depth_ws/requirements.txt
+/depth_ws/metric_depth/README.md
+/depth_ws/metric_depth/assets/
+/depth_ws/metric_depth/dataset/
+/depth_ws/metric_depth/util/
+/depth_ws/metric_depth/depth_to_pointcloud.py
+/depth_ws/metric_depth/dist_train.sh
+/depth_ws/metric_depth/requirements.txt
+/depth_ws/metric_depth/run.py
+/depth_ws/metric_depth/train.py
 /depth_ws/**/checkpoints/
 /depth_ws/test_output/

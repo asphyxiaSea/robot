@@ -190,6 +190,8 @@ class E09Plugin:
         response_timeout: float = 0.5,
         beam_cfg=None,
         module_cfg_period_s: float = 10.0,
+        on_transport_fail=None,
+        fail_reresolve_after: int = 3,
     ):
         self.registry = registry
         self.port_name = port_name
@@ -198,6 +200,10 @@ class E09Plugin:
         self.response_timeout = response_timeout
         self.beam = default_beam_profile(beam_cfg)
         self.module_cfg_period_s = max(3.0, float(module_cfg_period_s))
+        # USB 口序漂移：连续传输失败后回调 hub 重扫（可为 None）
+        self.on_transport_fail = on_transport_fail
+        self.fail_reresolve_after = max(1, int(fail_reresolve_after))
+        self._fail_streak = 0
         self._module_cfg = None  # type: Optional[Dict[str, Any]]
         self._module_cfg_mono = 0.0
         self._lock = threading.RLock()
@@ -223,6 +229,7 @@ class E09Plugin:
             "baud": cfg.baudrate if cfg else 9600,
             "slave": self.slave,
             "guess_port": cfg.path if cfg else "/dev/ttyACM0",
+            "port_source": "",
             "tx_hex": "",
             "rx_hex": "",
             "crc_ok": False,
@@ -234,6 +241,24 @@ class E09Plugin:
             "ts": int(time.time()),
             "age_ms": None,
         }
+
+    def _note_transport_result(self, ok: bool, reason: str = "") -> None:
+        if ok:
+            self._fail_streak = 0
+            return
+        self._fail_streak += 1
+        if self._fail_streak < self.fail_reresolve_after:
+            return
+        cb = self.on_transport_fail
+        if not callable(cb):
+            return
+        try:
+            info = cb(reason or "transport_fail")
+            if isinstance(info, dict) and info.get("path"):
+                # 重绑后清零，给新口一轮机会
+                self._fail_streak = 0
+        except Exception:  # noqa: BLE001
+            pass
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -342,8 +367,9 @@ class E09Plugin:
             sess = self.registry.ensure_open(self.port_name)
         except SerialSessionError as exc:
             frame["error"] = str(exc)
-            frame["note"] = "串口未打开 · 查供电 / udev / dialout"
+            frame["note"] = "串口未打开 · 将自动重扫 USB / 查供电·udev·dialout"
             frame["probe"] = "TX %s\nRX (none)\nCRC=False" % frame["tx_hex"]
+            self._note_transport_result(False, "open_fail")
             return frame
 
         frame["port"] = sess.cfg.path
@@ -380,6 +406,7 @@ class E09Plugin:
                 frame["rx_hex"] or "(empty)",
             )
             frame["note"] = "读失败 · %s" % exc
+            self._note_transport_result(False, "read_fail")
             return frame
 
         frame["rx_hex"] = _hx(rx) if rx else ""
@@ -400,8 +427,10 @@ class E09Plugin:
                 "圆锥最近距 · 半角≈%s° · 量程假定≤%smm · %s @ %s · 0x0106×8"
                 % (half, rmax, sess.cfg.path, sess.cfg.baudrate)
             )
+            self._note_transport_result(True)
         else:
             frame["note"] = (
-                "无应答/CRC 失败，查供电与 A/B · %s" % (err or "")
+                "无应答/CRC 失败，查供电与 A/B · 将自动重扫 · %s" % (err or "")
             ).strip()
+            self._note_transport_result(False, err or "modbus_fail")
         return frame

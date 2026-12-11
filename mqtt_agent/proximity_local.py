@@ -335,6 +335,9 @@ def _empty(reason="unavailable"):
         "gateForward": p["gateForward"],
         "error": str(reason or "")[:120],
         "hubUrl": "",
+        "port": "",
+        "portSource": "",
+        "portAuto": None,
     }
 
 
@@ -463,6 +466,10 @@ def _build_from_hub(frame, hub_url):
         "gateForward": p["gateForward"],
         "error": "" if present else str(frame.get("error") or ("stale" if stale else "hub_not_ok"))[:120],
         "hubUrl": str(hub_url or "")[:80],
+        # 口位：USB 扩展后口序会漂；hub 自动选口后透出便于调试台对照
+        "port": str(frame.get("port") or frame.get("guess_port") or "")[:64],
+        "portSource": str(frame.get("port_source") or "")[:32],
+        "portAuto": bool(frame.get("port_auto")) if frame.get("port_auto") is not None else None,
     }
 
 

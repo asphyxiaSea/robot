@@ -224,6 +224,28 @@ class SerialRegistry:
             sess.open()
         return sess
 
+    def rebind(self, name: str, path: str, baudrate=None) -> SerialSession:
+        """热换路径（USB 口序漂移后重新占口）；同路径则只 ensure_open。"""
+        with self._lock:
+            sess = self.get(name)
+            new_path = str(path or "").strip()
+            if not new_path:
+                raise SerialSessionError("rebind 路径为空: %s" % name)
+            same = sess.cfg.path == new_path and (
+                baudrate is None or int(baudrate) == int(sess.cfg.baudrate)
+            )
+            if same and sess.is_open:
+                return sess
+            sess.close()
+            sess.cfg.path = new_path
+            if baudrate is not None:
+                sess.cfg.baudrate = int(baudrate)
+            try:
+                sess.open()
+            except SerialSessionError:
+                pass
+            return sess
+
     def close_all(self) -> None:
         with self._lock:
             for s in self._ports.values():

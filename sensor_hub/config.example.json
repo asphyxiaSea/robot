@@ -1,9 +1,13 @@
 {
   "e09": {
-    "port": "/dev/ttyACM0",
+    "port": "auto",
+    "auto": true,
     "baud": 9600,
     "slave": 1,
-    "poll_hz": 5
+    "poll_hz": 5,
+    "vid_pid": ["1a86:7523", "1a86:5523"],
+    "exclude_names": ["ydlidar"],
+    "exclude_by_id_substr": ["IG2CAN", "IG2", "ydlidar", "YDLidar", "CP2102"]
   },
   "beam": {
     "source": "assumed_default",

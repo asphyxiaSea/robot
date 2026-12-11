@@ -660,6 +660,29 @@ class MqttAgent(object):
             ).start()
             return
 
+        # 3D 车模：只收 URL 自拉落盘；不经 stack_local
+        if action in (
+            "pushVisualModel",
+            "listVisualModels",
+            "setActiveVisualModel",
+            "removeVisualModel",
+        ):
+            def _run_visual():
+                try:
+                    from visual_local import execute as visual_execute
+
+                    ok, msg = visual_execute(action, payload or {}, sim=self.sim)
+                    self.publish_ack(
+                        request_id, bool(ok), action, (msg or "") if ok else (msg or "visual failed")
+                    )
+                except Exception as e:
+                    self.publish_ack(request_id, False, action, str(e))
+
+            threading.Thread(
+                target=_run_visual, name="stack-" + action, daemon=True
+            ).start()
+            return
+
         # 调试台无 SSH：经 MQTT 重启 Agent / sensor_hub（不依赖调试参数里的 SSH）
         if action in ("restartAgent", "restartSensorHub"):
             with self._upgrade_lock:
@@ -870,10 +893,22 @@ class MqttAgent(object):
             try:
                 obj = json.loads(text)
                 if isinstance(obj, dict):
-                    extra = {"path": obj.get("path") or "/tmp/hik_web.jpg"}
+                    extra = {"path": obj.get("path") or obj.get("out_path") or "/tmp/hik_web.jpg"}
+                    # 透出实际输出宽，便于核对是否仍被 ctl/snap 缩到 960
+                    for k_src, k_dst in (
+                        ("outW", "outW"),
+                        ("out_w", "outW"),
+                        ("outH", "outH"),
+                        ("out_h", "outH"),
+                        ("maxW", "maxW"),
+                        ("width", "sensorW"),
+                        ("height", "sensorH"),
+                    ):
+                        if obj.get(k_src) is not None and k_dst not in extra:
+                            extra[k_dst] = obj.get(k_src)
                     if obj.get("jpegBase64"):
                         extra["jpegBase64"] = obj["jpegBase64"]
-                        extra["jpegBytes"] = int(obj.get("jpegBytes") or 0)
+                        extra["jpegBytes"] = int(obj.get("jpegBytes") or obj.get("jpg_bytes") or 0)
                         return extra
                     if obj.get("jpegSkip"):
                         extra["jpegSkip"] = obj["jpegSkip"]

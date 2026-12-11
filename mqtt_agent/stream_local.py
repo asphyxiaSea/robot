@@ -369,7 +369,9 @@ def _hik_camera_entry(available):
     return {
         "id": "hik_front",
         "name": "海康工业前视",
+        "model": "MV-CS050-10UC",
         "sourceType": "hikrobot",
+        # USB3 Vision：无 V4L2 device / 无 ROS image topic；device 可填序列号备注
         "device": "",
         "roles": ["preview", "capture"],
         "capabilities": {
@@ -413,6 +415,10 @@ def _merge_hik_into_catalog(cams):
         existing = by_id["hik_front"]
         existing["sourceType"] = "hikrobot"
         existing["available"] = True if (has_yaml or present) else bool(present)
+        if not existing.get("model"):
+            existing["model"] = entry.get("model") or "MV-CS050-10UC"
+        if not existing.get("name"):
+            existing["name"] = entry.get("name") or "海康工业前视"
         caps = existing.get("capabilities")
         if not isinstance(caps, dict):
             caps = {}
@@ -917,6 +923,16 @@ def _start_hik_push(camera_id, rtmp_url, width, height, fps, sim=False, payload=
         args.extend(["--enhance", _hik_bool_flag(enhance, default=True)])
     if dshift is not None:
         args.extend(["--digital-shift", str(int(float(dshift)))])
+    # 推流叠加：时间 / 分辨率 / 水印（与抓拍分辨率无关）
+    ov_time = _pick_payload_val(merged, "overlayTime", "overlay_time")
+    ov_res = _pick_payload_val(merged, "overlayResolution", "overlay_resolution")
+    ov_wm = _pick_payload_val(merged, "overlayWatermark", "overlay_watermark", "watermark")
+    args.extend(["--overlay-time", _hik_bool_flag(ov_time, default=True)])
+    args.extend(["--overlay-resolution", _hik_bool_flag(ov_res, default=True)])
+    if ov_wm is not None and str(ov_wm).strip() != "":
+        args.extend(["--overlay-watermark", str(ov_wm).strip()])
+    else:
+        args.extend(["--overlay-watermark", "XDZS"])
     ok, msg = _hik_host_ctl("start", args)
     if not ok:
         return False, msg
@@ -1082,23 +1098,62 @@ def start_push(payload, sim=False):
             device,
             "-an",
         ]
-        if overlay_time:
+        # USB 推流叠：水印 + 分辨率 + 时间（与海康 OpenCV 叠字语义对齐）
+        overlay_res = payload.get("overlayResolution")
+        if overlay_res is None:
+            overlay_res = payload.get("overlay_resolution")
+        if overlay_res is None:
+            overlay_res = True
+        else:
+            overlay_res = str(overlay_res).strip().lower() not in ("0", "false", "no", "off")
+        watermark = (
+            payload.get("overlayWatermark")
+            or payload.get("overlay_watermark")
+            or payload.get("watermark")
+            or "XDZS"
+        )
+        watermark = str(watermark).strip().replace(":", "\\:").replace("'", "")
+        if overlay_time or overlay_res or watermark:
             font = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
             if not os.path.isfile(font):
                 font = "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
-            # 用简单 localtime，避免复杂转义导致 Stray % / 花屏
-            if os.path.isfile(font):
-                vf = (
-                    "drawtext=fontfile=%s:fontsize=28:fontcolor=yellow:box=1:"
-                    "boxcolor=black@0.65:x=w-tw-16:y=h-th-16:text='%%{localtime}'"
-                    % font
+            parts = []
+            y_expr = "h-th-16"
+            # 自下而上：时间 → 分辨率 → 水印
+            if overlay_time:
+                parts.append(
+                    "drawtext=%sfontsize=22:fontcolor=yellow:box=1:boxcolor=black@0.65:"
+                    "x=w-tw-16:y=%s:text='%%{localtime}'"
+                    % (("fontfile=%s:" % font) if os.path.isfile(font) else "", y_expr)
                 )
-            else:
-                vf = (
-                    "drawtext=fontsize=28:fontcolor=yellow:box=1:boxcolor=black@0.65:"
-                    "x=w-tw-16:y=h-th-16:text='%{localtime}'"
+            if overlay_res:
+                # 叠在时间上方一行
+                y2 = "h-th-48" if overlay_time else y_expr
+                parts.append(
+                    "drawtext=%sfontsize=22:fontcolor=yellow:box=1:boxcolor=black@0.65:"
+                    "x=w-tw-16:y=%s:text='%dx%d'"
+                    % (
+                        ("fontfile=%s:" % font) if os.path.isfile(font) else "",
+                        y2,
+                        width,
+                        height,
+                    )
                 )
-            cmd.extend(["-vf", vf])
+            if watermark:
+                y3 = "h-th-80" if (overlay_time and overlay_res) else (
+                    "h-th-48" if (overlay_time or overlay_res) else y_expr
+                )
+                parts.append(
+                    "drawtext=%sfontsize=22:fontcolor=yellow:box=1:boxcolor=black@0.65:"
+                    "x=w-tw-16:y=%s:text='%s'"
+                    % (
+                        ("fontfile=%s:" % font) if os.path.isfile(font) else "",
+                        y3,
+                        watermark,
+                    )
+                )
+            if parts:
+                cmd.extend(["-vf", ",".join(parts)])
         cmd.extend(
             [
                 "-c:v",
@@ -1241,7 +1296,28 @@ def capture_still(payload, sim=False):
     if is_hik:
         out_path = str((payload or {}).get("outPath") or "/tmp/hik_web.jpg").strip()
         stop_push(None, sim=False)
-        ok, msg = _hik_host_ctl("still", ["--out", out_path])
+        args = ["--out", out_path]
+        # grabMaxW / maxW：静帧目标宽（默认机载 HIK_JPEG_MAX_W 或 960）
+        max_w = (payload or {}).get("maxW")
+        if max_w is None:
+            max_w = (payload or {}).get("grabMaxW")
+        try:
+            if max_w is not None and int(max_w) > 0:
+                args.extend(["--max-w", str(int(max_w))])
+        except (TypeError, ValueError):
+            pass
+        for src, flag in (
+            ("exposureUs", "--exposure-us"),
+            ("gainDb", "--gain"),
+            ("exposureAuto", "--exposure-auto"),
+            ("gamma", "--gamma"),
+        ):
+            v = (payload or {}).get(src)
+            if v is not None and str(v).strip() != "":
+                args.extend([flag, str(v)])
+        if (payload or {}).get("enhance") is not None:
+            args.extend(["--enhance", "1" if (payload or {}).get("enhance") in (True, 1, "1", "true", "True") else "0"])
+        ok, msg = _hik_host_ctl("still", args)
         if not ok:
             return False, msg or "hik_still_failed"
         body = (msg or "").strip()

@@ -74,6 +74,9 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/", "/health", "/api/health"):
                 return self._json(200, HUB.health())
             if path == "/api/ports":
+                rescan = qs.get("rescan", ["0"])[0] in ("1", "true", "yes")
+                if rescan:
+                    HUB.maybe_reresolve_e09("api_rescan")
                 return self._json(200, HUB.ports())
             if path in ("/api/ultrasonic", "/api/e09", "/api/e09/read"):
                 force = qs.get("force", ["0"])[0] in ("1", "true", "yes")

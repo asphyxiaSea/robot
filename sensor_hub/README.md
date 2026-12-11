@@ -16,16 +16,34 @@
 ## 默认端口
 
 - 监听：`0.0.0.0:18765`
-- E09：`/dev/ttyACM0` @ 9600，从机 1，寄存器 `0x0106×8`
+- E09：**默认自动选口**（`e09.auto=true` / `E09_PORT=auto`）@ 9600，从机 1，寄存器 `0x0106×8`
 - 轮询：约 5 Hz，API 读缓存（`?force=1` 同步再读）
+
+### USB 口序漂移（自动识别）
+
+插拔 USB 扩展后 `ttyACM*` / `ttyUSB*` 编号会变。hub 按下列优先级选口，并在连续读失败后热重绑：
+
+1. 配置/环境显式路径（若存在且 Modbus 探活通过）
+2. udev 软链 `/dev/ttyE09`（仍推荐做，最稳）
+3. `/dev/serial/by-id` 命中 CH340（默认 VID/PID `1a86:7523`）
+4. 枚举 `ttyACM*` / `ttyUSB*`，**排除** `/dev/ydlidar`、by-id 含 `IG2`/`CP2102`（雷达/IMU）后 Modbus 探活
+
+| 开关 | 说明 |
+|------|------|
+| `e09.auto` / `E09_PORT_AUTO` | 默认开；`0/false` 关闭自动，只开配置口 |
+| `e09.port` / `E09_PORT` | 优先候选；填 `auto` 等同全自动 |
+| `E09_RESOLVE_COOLDOWN_S` | 重扫冷却（默认 8s），防狂扫占口 |
+
+手工强制重扫：`GET /api/ports?rescan=1`。
 
 ## API
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/health` | 服务 + 口位 + E09 是否最近成功 |
-| GET | `/api/ports` | 已注册串口状态 |
-| GET | `/api/ultrasonic` | 8 路距离 + `beam`（半角/量程假定）+ `module_cfg`（E09 工作模式/超时） |
+| GET | `/health` | 服务 + 口位 + E09 是否最近成功 + `e09_resolve` |
+| GET | `/api/ports` | 已注册串口状态 + 最近一次解析 |
+| GET | `/api/ports?rescan=1` | 强制重扫并重绑 E09 |
+| GET | `/api/ultrasonic` | 8 路距离 + `beam` + `module_cfg` + `port`/`port_source` |
 | GET | `/api/ultrasonic?force=1` | 立刻读一帧并刷新模组配置 |
 
 **语义**：每路 `mm` = 波束圆锥内最近回波；`angle_deg`/`axis_deg` = 安装光轴。探头「检测角/降噪/量程」**不在 E09 寄存器**，用 `config.beam` 假定（`source=assumed_default`）。
@@ -34,10 +52,20 @@
 
 ```bash
 cd /home/jetson/robot/sensor_hub   # 或仓内 onboard/sensor_hub
-export E09_PORT=/dev/ttyACM0 E09_BAUD=9600
+# 推荐：自动选口（默认）；或固定 udev 名
+export E09_PORT=auto E09_BAUD=9600
+# export E09_PORT=/dev/ttyE09 E09_PORT_AUTO=0   # 仅固定口
 python3 server.py
 # 另开终端
+curl -sS http://127.0.0.1:18765/api/ports | python3 -m json.tool
 curl -sS http://127.0.0.1:18765/api/ultrasonic | python3 -m json.tool
+```
+
+单测（无硬件）：
+
+```bash
+cd onboard/sensor_hub
+python3 -m unittest discover -s tests -v
 ```
 
 依赖：`python3-serial`（`apt install python3-serial`）。
@@ -66,6 +94,7 @@ python scripts/deploy/_deploy_sensor_hub.py
 | `ultrasonicPresent` | 有新鲜可读超声 |
 | `proximity.present` / `ok` | 同上（结构化） |
 | `proximity.channels[]` | ch/label/angleDeg/mm/ok/corner/role |
+| `proximity.port` / `portSource` | hub 实际打开的口与解析来源 |
 | `proximity.minRearMm` / `minFrontMm` / `minLeftMm` / `minRightMm` | 四向最近距（mm） |
 | `proximity.zoneRear` / `zoneFront` / `zoneLeft` / `zoneRight` / `zone` | `clear`/`warn`/`stop`/`unknown` |
 
