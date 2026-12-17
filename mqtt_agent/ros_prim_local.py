@@ -202,6 +202,121 @@ def read_scan(timeout=2.0):
     return result
 
 
+def read_map(timeout=3.5, max_side=160):
+    """一次性读 /map OccupancyGrid 并下采样（只订阅不启栈；无数据降级）。
+
+    供调试台建图「栅格」预览；完整成图仍走 map_saver 保存。
+    """
+    import json as _json
+
+    deadline = time.time() + max(1.0, float(timeout))
+    box = {}
+    try:
+        max_side_i = max(48, min(320, int(max_side or 160)))
+    except Exception:
+        max_side_i = 160
+
+    def _go(cli):
+        sid = "map-%s" % uuid.uuid4().hex[:8]
+        # OccupancyGrid 多为 latched；不设 throttle，短订等一帧
+        cli._ws.send(_json.dumps({
+            "op": "subscribe", "id": sid, "topic": "/map",
+            "type": "nav_msgs/OccupancyGrid",
+            "queue_length": 1,
+        }))
+        cli._ws.settimeout(max(0.8, float(timeout)))
+        while time.time() < deadline:
+            try:
+                raw = cli._ws.recv()
+            except Exception:
+                break
+            try:
+                msg = _json.loads(raw)
+            except Exception:
+                continue
+            if msg.get("op") == "publish" and msg.get("topic") == "/map":
+                box["msg"] = msg.get("msg") or {}
+                break
+        try:
+            cli._ws.send(_json.dumps({
+                "op": "unsubscribe", "id": sid, "topic": "/map",
+            }))
+        except Exception:
+            pass
+        m = box.get("msg")
+        if not m:
+            return {
+                "ok": False, "error": "no_data",
+                "hint": "无 /map（须建图中且 SLAM 已出图；不会自动拉起）",
+            }
+        info = m.get("info") or {}
+        data = m.get("data")
+        try:
+            src_w = int(info.get("width") or 0)
+            src_h = int(info.get("height") or 0)
+            resolution = float(info.get("resolution") or 0.05)
+        except Exception:
+            return {"ok": False, "error": "bad_info", "hint": "OccupancyGrid info 无效"}
+        if src_w <= 0 or src_h <= 0 or not isinstance(data, list) or not data:
+            return {"ok": False, "error": "empty", "hint": "栅格为空"}
+        step = 1
+        if src_w > max_side_i or src_h > max_side_i:
+            step = int(math.ceil(max(float(src_w) / max_side_i, float(src_h) / max_side_i)))
+            step = max(1, step)
+        out_w = max(1, src_w // step)
+        out_h = max(1, src_h // step)
+        out = []
+        for y in range(out_h):
+            src_y = min(src_h - 1, y * step)
+            row_base = src_y * src_w
+            for x in range(out_w):
+                src_x = min(src_w - 1, x * step)
+                idx = row_base + src_x
+                if 0 <= idx < len(data):
+                    try:
+                        out.append(int(data[idx]))
+                    except Exception:
+                        out.append(-1)
+                else:
+                    out.append(-1)
+        origin = ((info.get("origin") or {}).get("position")) or {}
+        try:
+            ox = float(origin.get("x") or 0.0)
+            oy = float(origin.get("y") or 0.0)
+        except Exception:
+            ox, oy = 0.0, 0.0
+        header = m.get("header") if isinstance(m.get("header"), dict) else {}
+        stamp = header.get("stamp") if isinstance(header.get("stamp"), dict) else {}
+        try:
+            stamp_sec = int(stamp.get("sec") or 0)
+            stamp_nsec = int(stamp.get("nanosec") or stamp.get("nsec") or 0)
+        except Exception:
+            stamp_sec, stamp_nsec = 0, 0
+        if stamp_sec > 0:
+            ts_ms = int(stamp_sec * 1000 + stamp_nsec / 1e6)
+        else:
+            ts_ms = int(time.time() * 1000)
+        return {
+            "ok": True,
+            "kind": "grid",
+            "width": out_w,
+            "height": out_h,
+            "resolution": resolution * step,
+            "origin": {"x": ox, "y": oy},
+            "data": out,
+            "srcWidth": src_w,
+            "srcHeight": src_h,
+            "step": step,
+            "frameId": header.get("frame_id") or "",
+            "ts": ts_ms,
+        }
+
+    connected, result = _ros_with(_go)
+    if not connected:
+        return result
+    return result
+
+
 def _grab_topic(cli, topic, typ, timeout_s):
     """短订阅一帧后取消；供 read_pose / peek_odom 复用。"""
     import json as _json

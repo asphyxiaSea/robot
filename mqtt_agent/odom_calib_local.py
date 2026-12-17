@@ -183,48 +183,70 @@ def restart_base_node_with_calib():
 
 
 def get_odom_calib(payload=None):
-    """回读落盘值；尽量附带运行中 ros2 param。"""
+    """回读落盘值；可选附带运行中 ros2 param。
+
+    慢点曾是：base_node 不在时串行两次 ``timeout 4 ros2 param get`` ≈8s。
+    现改为：先短超时探节点；不在线直接跳过；在线时每参 ≤1.2s，总壳 ≤5s。
+    payload.skipLive=true 只读文件（调试台「读取」默认走文件+快速 live）。
+    """
     cal = load_calib()
     live_sep = None
     live_scale = None
-    try:
-        env = os.environ.copy()
-        env["FASTRTPS_DEFAULT_PROFILES_FILE"] = "/tmp/fastdds_no_shm.xml"
-        env["ROS_DOMAIN_ID"] = _ros_domain()
-        cmd = (
-            "source /opt/ros/humble/setup.bash >/dev/null 2>&1; "
-            "source /home/ws/ugv_ws/install/setup.bash >/dev/null 2>&1; "
-            "timeout 4 ros2 param get /base_node wheel_separation 2>/dev/null; "
-            "timeout 4 ros2 param get /base_node wheel_travel_scale 2>/dev/null"
-        )
-        proc = subprocess.run(
-            ["bash", "-lc", cmd],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            universal_newlines=True,
-            timeout=15,
-            env=env,
-        )
-        text = proc.stdout or ""
-        for line in text.splitlines():
-            if "Double value is:" in line:
-                try:
-                    val = float(line.split(":")[-1].strip())
-                except ValueError:
-                    continue
-                if live_sep is None:
-                    live_sep = val
-                elif live_scale is None:
-                    live_scale = val
-    except Exception:
-        pass
+    payload = payload or {}
+    skip_live = str(payload.get("skipLive") or "").lower() in ("1", "true", "yes")
+    live_probed = False
+    if not skip_live:
+        try:
+            env = os.environ.copy()
+            env["FASTRTPS_DEFAULT_PROFILES_FILE"] = "/tmp/fastdds_no_shm.xml"
+            env["ROS_DOMAIN_ID"] = _ros_domain()
+            # 节点探测 1.5s；不在则绝不拖两个 4s timeout
+            cmd = (
+                "source /opt/ros/humble/setup.bash >/dev/null 2>&1; "
+                "source /home/ws/ugv_ws/install/setup.bash >/dev/null 2>&1; "
+                "if ! timeout 1.5 ros2 node list 2>/dev/null | grep -qE '(^|/)base_node$'; then "
+                "  echo NO_BASE_NODE; exit 0; "
+                "fi; "
+                "timeout 1.2 ros2 param get /base_node wheel_separation 2>/dev/null; "
+                "timeout 1.2 ros2 param get /base_node wheel_travel_scale 2>/dev/null"
+            )
+            proc = subprocess.run(
+                ["bash", "-lc", cmd],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                universal_newlines=True,
+                timeout=5,
+                env=env,
+            )
+            text = proc.stdout or ""
+            live_probed = "NO_BASE_NODE" not in text
+            for line in text.splitlines():
+                if "Double value is:" in line:
+                    try:
+                        val = float(line.split(":")[-1].strip())
+                    except ValueError:
+                        continue
+                    if live_sep is None:
+                        live_sep = val
+                    elif live_scale is None:
+                        live_scale = val
+        except Exception:
+            pass
+    hint = "几何轮距建议 0.175；直线偏长可把 wheelTravelScale 调到约 0.85"
+    if skip_live:
+        hint = hint + "（仅文件）"
+    elif not live_probed:
+        hint = hint + "（base_node 未运行，跳过读参）"
+    elif live_sep is None and live_scale is None:
+        hint = hint + "（运行参未取到）"
     body = {
         "wheelSeparation": cal["wheelSeparation"],
         "wheelTravelScale": cal["wheelTravelScale"],
         "liveWheelSeparation": live_sep,
         "liveWheelTravelScale": live_scale,
         "file": _calib_path(),
-        "hint": "几何轮距建议 0.175；直线偏长可把 wheelTravelScale 调到约 0.85",
+        "liveProbed": bool(live_probed) if not skip_live else False,
+        "hint": hint,
     }
     return True, json.dumps(body, ensure_ascii=False)
 

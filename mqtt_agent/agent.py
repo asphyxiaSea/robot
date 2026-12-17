@@ -2,9 +2,10 @@
 # -*- coding: utf-8 -*-
 """机载 MQTT Agent（M1 上行 + M2 下行 + M3 stack + 推流 stream + 云台）。
 
-用途：连 Broker；上行 presence/pose/battery/health/imu/cameras/event/nav/event/upgrade；
-      下行 cmd/motion、cmd/nav、cmd/stack、cmd/map、cmd/stream、cmd/gimbal、cmd/led、cmd/mission、cmd/tts、cmd/upgrade。
+用途：连 Broker；上行 presence/pose/battery/health/imu/cameras/event/nav/event/upgrade/event/control；
+      下行 cmd/motion、cmd/nav、cmd/stack、cmd/map、cmd/stream、cmd/gimbal、cmd/led、cmd/mission、cmd/tts、cmd/upgrade、cmd/control。
       真 IMU（/imu/ig2/data）有帧才发 telemetry/imu；无设备不上行、health.imuPresent=false。
+      多端控制租约：信封 from=serviceId；自动 claim；同级先后（后到挤先到）。
 前置：pip install -r requirements.txt；Broker 账号与平台 mqtt.* 一致；推流需本机 ffmpeg。
 禁止：非白名单 stack/stream/map/upgrade 动作；不替代局域网 direct 调试档；不自建 MediaMTX。
 说明：任务占位/模式/泊位/速度链偏好落盘 onboard_state（对齐普维机载忙闲）。
@@ -90,7 +91,7 @@ class MqttAgent(object):
         self._last_motion_mono = 0.0
         self._motion_seq = -1
         self._cmd_stats = {
-            "motion": 0, "nav": 0, "stack": 0, "map": 0, "stream": 0, "gimbal": 0, "led": 0, "mission": 0,
+            "motion": 0, "nav": 0, "stack": 0, "map": 0, "stream": 0, "gimbal": 0, "lift": 0, "led": 0, "mission": 0,
         }
         # stack/map 在独立线程执行，避免阻塞 MQTT on_message（拉图/启栈可达数十秒）
         self._stack_lock = threading.Lock()
@@ -194,6 +195,25 @@ class MqttAgent(object):
         self._last_imu_pub_mono = 0.0
         self._last_imu = None  # 最近一帧 rpy 载荷（含 present）
         self._imu_fresh_s = float(env("XDZS_IMU_FRESH_S", "3.0") or 3.0)
+        # 多端控制租约（机载权威；平台 mqtt.service-id → 信封 from）
+        try:
+            from control_lease_local import ControlLease
+
+            self._control_lease = ControlLease()
+            print(
+                "[agent] control_lease enabled=%s ttlMs=%s"
+                % (self._control_lease.enabled, self._control_lease.ttl_ms)
+            )
+        except Exception as e:
+            self._control_lease = None
+            print("[agent] control_lease init skip:", e)
+        # 整机运维日志上行：边沿/处置 → event/ops（业务端经平台 WS/API 订阅）
+        try:
+            import ops_log_local
+
+            ops_log_local.set_uplink(self._publish_ops_event)
+        except Exception as e:
+            print("[agent] ops_log uplink skip:", e)
 
     # rosbridge 订阅表；先保证 pose/battery，导航 status 用宽松 type
     # /map 不进常订：仅建图会话订（否则大 OccupancyGrid JSON 堵死 cmd_vel）
@@ -265,12 +285,14 @@ class MqttAgent(object):
         client.subscribe(self.topic("cmd/map"), qos=1)
         client.subscribe(self.topic("cmd/stream"), qos=1)
         client.subscribe(self.topic("cmd/gimbal"), qos=1)
+        client.subscribe(self.topic("cmd/lift"), qos=1)
         client.subscribe(self.topic("cmd/led"), qos=1)
         client.subscribe(self.topic("cmd/tts"), qos=1)
         client.subscribe(self.topic("cmd/mission"), qos=1)
         client.subscribe(self.topic("cmd/upgrade"), qos=1)
+        client.subscribe(self.topic("cmd/control"), qos=1)
         print("[agent] subscribed cmd/motion cmd/nav cmd/stack cmd/map cmd/stream "
-              "cmd/gimbal cmd/led cmd/tts cmd/mission cmd/upgrade")
+              "cmd/gimbal cmd/lift cmd/led cmd/tts cmd/mission cmd/upgrade cmd/control")
         self._publish_cameras(retain=True)
         # 连上后尽快上报含 busy 的 health，供平台启任务前读机载
         try:
@@ -297,6 +319,30 @@ class MqttAgent(object):
             payload = root
         request_id = root.get("requestId")
         topic = msg.topic or ""
+        # 解析相对 cmd 名与 action，供控制租约门禁
+        rel_cmd = ""
+        for suf in (
+            "cmd/motion", "cmd/nav", "cmd/stack", "cmd/map", "cmd/stream",
+            "cmd/gimbal", "cmd/lift", "cmd/led", "cmd/tts", "cmd/mission", "cmd/upgrade", "cmd/control",
+        ):
+            if topic.endswith("/" + suf) or topic.endswith(suf):
+                rel_cmd = suf
+                break
+        action = ""
+        if isinstance(payload, dict):
+            action = str(payload.get("action") or "").strip()
+        if not action and root.get("event"):
+            ev = str(root.get("event") or "")
+            if "." in ev:
+                action = ev.split(".", 1)[-1].strip()
+
+        if rel_cmd == "cmd/control":
+            self._handle_control(payload, request_id, root)
+            return
+
+        if not self._gate_control_lease(rel_cmd, action, root, payload, request_id):
+            return
+
         if topic.endswith("/cmd/motion"):
             self._handle_motion(payload, request_id)
         elif topic.endswith("/cmd/nav"):
@@ -309,6 +355,8 @@ class MqttAgent(object):
             self._handle_stream(payload, request_id, root)
         elif topic.endswith("/cmd/gimbal"):
             self._handle_gimbal(payload, request_id, root)
+        elif topic.endswith("/cmd/lift"):
+            self._handle_lift(payload, request_id, root)
         elif topic.endswith("/cmd/led"):
             self._handle_led(payload, request_id, root)
         elif topic.endswith("/cmd/tts"):
@@ -317,6 +365,179 @@ class MqttAgent(object):
             self._handle_mission(payload, request_id, root)
         elif topic.endswith("/cmd/upgrade"):
             self._handle_upgrade(payload, request_id, root)
+
+    def _gate_control_lease(self, rel_cmd, action, root, payload, request_id):
+        """写通道控制租约门禁；返回 False 表示已拒并 ack，调用方勿再执行。"""
+        lease = getattr(self, "_control_lease", None)
+        if lease is None or not lease.enabled:
+            return True
+        try:
+            from control_lease_local import extract_service_id, is_bypass_action, needs_lease
+        except Exception as e:
+            print("[agent] control_lease import err:", e)
+            return True
+        if not needs_lease(rel_cmd, action):
+            return True
+        sid = extract_service_id(root, payload)
+        bypass = is_bypass_action(rel_cmd, action)
+        # 急停可夺权；abortCruise 只放行不夺权（防丢失方二次 abort 抢回）
+        steal = action == "emergencyStop"
+        # 巡航/闭环启动钉住租约，防等待 Action 时空闲 TTL 放权
+        pin = action in (
+            "startCruise",
+            "navigateToPoseAndWait",
+            "dockToPose",
+            "returnHome",
+        ) or (rel_cmd == "cmd/mission" and action in ("start", "phase"))
+        allowed, info = lease.ensure(sid, bypass=bypass, pin=pin, steal=steal)
+        preempted_from = (info or {}).get("preempted_from") or ""
+        kind = (info or {}).get("kind") or ""
+        if preempted_from:
+            self._on_control_preempted(preempted_from, sid or "", kind)
+        if not allowed:
+            msg = (info or {}).get("msg") or "control_rejected"
+            print("[agent] control reject rel=%s action=%s msg=%s" % (rel_cmd, action, msg))
+            self.publish_ack(
+                request_id,
+                False,
+                action or rel_cmd,
+                msg,
+                extra={"controlRejected": True, "activePeer": (info or {}).get("peer") or ""},
+            )
+            return False
+        if kind in ("granted", "preempted"):
+            print(
+                "[agent] control %s peer=%s from=%s"
+                % (kind, sid, preempted_from or "-")
+            )
+            self._publish_control_event(
+                "control.granted",
+                {
+                    "serviceId": sid,
+                    "kind": kind,
+                    "preemptedFrom": preempted_from or "",
+                    "ts": int(time.time() * 1000),
+                },
+            )
+        return True
+
+    def _on_control_preempted(self, old_peer, new_peer, kind="preempted"):
+        """被挤：中止本机巡航/等待，并通知原持约方。"""
+        try:
+            self._cruise_abort.set()
+            self._cruise_pause.clear()
+            self._cruise_continue.set()
+            self._nav_wait_abort.set()
+            try:
+                self._apply_cancel()
+                self._apply_cmd_vel(0.0, 0.0)
+            except Exception:
+                pass
+            try:
+                from plan_snapshot import mark_terminal
+
+                mark_terminal("aborted", "control_preempted")
+            except Exception:
+                pass
+            try:
+                from onboard_state import release_mission
+
+                release_mission()
+            except Exception:
+                pass
+        except Exception as e:
+            print("[agent] control preempt halt err:", e)
+        self._publish_control_event(
+            "control.lost",
+            {
+                "serviceId": old_peer,
+                "takenBy": new_peer or "",
+                "reason": kind or "preempted",
+                "ts": int(time.time() * 1000),
+            },
+        )
+        try:
+            if self._control_lease:
+                # 新持约若尚未 pin，任务中止后勿保持旧 pin
+                if not new_peer:
+                    self._control_lease.set_pinned(False)
+        except Exception:
+            pass
+
+    def _publish_control_event(self, event, payload):
+        """上行 event/control（control.granted / control.lost）。"""
+        try:
+            body = payload if isinstance(payload, dict) else {}
+            snap = self._control_lease.snapshot() if self._control_lease else {}
+            body.setdefault("activePeer", snap.get("activePeer") or "")
+            body.setdefault("controlSeq", snap.get("controlSeq") or 0)
+            self.publish(
+                "event/control",
+                self.envelope("event", event, body),
+                qos=1,
+            )
+        except Exception as e:
+            print("[agent] control event err:", e)
+
+    def _handle_control(self, payload, request_id, root):
+        """cmd/control：claimControl / releaseControl / queryControl。"""
+        action = (
+            str(payload.get("action") or "").strip()
+            or str(root.get("event") or "").replace("control.", "").strip()
+        )
+        try:
+            from control_lease_local import extract_service_id
+        except Exception as e:
+            self.publish_ack(request_id, False, action or "control", str(e))
+            return
+        lease = self._control_lease
+        if lease is None:
+            self.publish_ack(request_id, False, action or "control", "lease_unavailable")
+            return
+        sid = extract_service_id(root, payload)
+        if action in ("queryControl", "query", ""):
+            snap = lease.snapshot()
+            self.publish_ack(request_id, True, "queryControl", "ok", extra=snap)
+            return
+        if action in ("releaseControl", "release"):
+            ok, old = lease.release(sid or None)
+            if ok and old:
+                self._publish_control_event(
+                    "control.released",
+                    {"serviceId": old, "by": sid or old, "ts": int(time.time() * 1000)},
+                )
+            self.publish_ack(
+                request_id,
+                ok,
+                "releaseControl",
+                "released" if ok else "not_owner",
+                extra=lease.snapshot(),
+            )
+            return
+        if action in ("claimControl", "claim"):
+            allowed, info = lease.ensure(sid, bypass=False, pin=False)
+            preempted_from = (info or {}).get("preempted_from") or ""
+            if preempted_from:
+                self._on_control_preempted(preempted_from, sid, (info or {}).get("kind"))
+            if allowed and (info or {}).get("kind") in ("granted", "preempted", "renewed"):
+                self._publish_control_event(
+                    "control.granted",
+                    {
+                        "serviceId": sid,
+                        "kind": (info or {}).get("kind"),
+                        "preemptedFrom": preempted_from,
+                        "ts": int(time.time() * 1000),
+                    },
+                )
+            self.publish_ack(
+                request_id,
+                allowed,
+                "claimControl",
+                (info or {}).get("msg") or ((info or {}).get("kind") or ""),
+                extra=lease.snapshot(),
+            )
+            return
+        self.publish_ack(request_id, False, action or "control", "unknown_action")
 
     def _handle_upgrade(self, payload, request_id, root):
         """导航升级包：只收 URL+sha256；install/rollback/query；进度走 event/upgrade。"""
@@ -660,6 +881,45 @@ class MqttAgent(object):
             ).start()
             return
 
+        # 语音/音频偏好：经宿主机 :8020（机载权威）
+        if action in ("getVoiceAudioParams", "setVoiceAudioParams"):
+            def _run_voice_audio():
+                try:
+                    from tts_play_local import get_voice_audio_params, set_voice_audio_params
+
+                    if action == "getVoiceAudioParams":
+                        ok, body = get_voice_audio_params(payload or {})
+                        self.publish_ack(
+                            request_id,
+                            bool(ok),
+                            action,
+                            json.dumps(body, ensure_ascii=False)
+                            if isinstance(body, dict)
+                            else str(body or ""),
+                        )
+                        return
+                    ok, body = set_voice_audio_params(payload or {})
+                    self.publish_ack(
+                        request_id,
+                        bool(ok),
+                        action,
+                        json.dumps(body, ensure_ascii=False)
+                        if isinstance(body, dict)
+                        else str(body or "set failed"),
+                    )
+                    if ok:
+                        try:
+                            self._publish_health()
+                        except Exception:
+                            pass
+                except Exception as e:
+                    self.publish_ack(request_id, False, action, str(e))
+
+            threading.Thread(
+                target=_run_voice_audio, name="stack-" + action, daemon=True
+            ).start()
+            return
+
         # 3D 车模：只收 URL 自拉落盘；不经 stack_local
         if action in (
             "pushVisualModel",
@@ -680,6 +940,44 @@ class MqttAgent(object):
 
             threading.Thread(
                 target=_run_visual, name="stack-" + action, daemon=True
+            ).start()
+            return
+
+        # 运维日志列表：机载权威；不经 stack_local
+        if action == "listOpsLog":
+            def _run_ops_list():
+                try:
+                    import ops_log_local
+
+                    limit = 100
+                    module = None
+                    level = None
+                    since_ms = None
+                    if isinstance(payload, dict):
+                        if payload.get("limit") is not None:
+                            try:
+                                limit = int(payload.get("limit"))
+                            except Exception:
+                                pass
+                        module = payload.get("module")
+                        level = payload.get("level")
+                        if payload.get("sinceMs") is not None:
+                            try:
+                                since_ms = int(payload.get("sinceMs"))
+                            except Exception:
+                                since_ms = None
+                    rows = ops_log_local.list_entries(
+                        limit=limit, module=module, level=level, since_ms=since_ms
+                    )
+                    body = {"items": rows, "count": len(rows)}
+                    self.publish_ack(
+                        request_id, True, action, json.dumps(body, ensure_ascii=False)
+                    )
+                except Exception as e:
+                    self.publish_ack(request_id, False, action, str(e))
+
+            threading.Thread(
+                target=_run_ops_list, name="stack-listOpsLog", daemon=True
             ).start()
             return
 
@@ -765,6 +1063,19 @@ class MqttAgent(object):
                         "[agent] stack action=%s ok=%s msg=%s"
                         % (action, ok, (msg or "")[:120])
                     )
+                # 运维日志：栈写操作带 context（业务端可订 event/ops）
+                try:
+                    import ops_log_local
+
+                    ops_log_local.note_action(
+                        action,
+                        ok,
+                        msg or "",
+                        context={"via": "mqtt", "requestId": request_id or ""},
+                        source="mqtt_stack",
+                    )
+                except Exception:
+                    pass
                 # 成功也带回 msg（saveMapping 需 JSON dir；start/stop 可带状态串）
                 self.publish_ack(
                     request_id, ok, action, (msg or "") if ok else (msg or "stack failed")
@@ -941,44 +1252,45 @@ class MqttAgent(object):
         return extra
 
     def _handle_gimbal(self, payload, request_id, root):
-        """云台：平台 cmd/gimbal → 本机 rosbridge 发 /ugv/gimbal_joint_cmd。"""
+        """云台：与 Debug HTTP 同一 gimbal_local（期望态权威 + 尽力实控）。"""
         self._cmd_stats["gimbal"] += 1
         try:
-            pan = float(payload.get("panDegree") if payload.get("panDegree") is not None else 0.0)
-            tilt = float(payload.get("tiltDegree") if payload.get("tiltDegree") is not None else 0.0)
-            # 与平台 Ros2DriverDelegateImpl 一致：度→弧度，关节名对齐 URDF
-            pan_rad = pan * 3.141592653589793 / 180.0
-            tilt_rad = tilt * 3.141592653589793 / 180.0
-            if self.sim:
-                print("[agent][sim] gimbal pan=%.1f tilt=%.1f" % (pan, tilt))
-                ok = True
+            from gimbal_local import execute as gimbal_execute
+
+            body = dict(payload or {})
+            # MQTT 默认 setGimbal；可带 action
+            action = str(body.get("action") or "setGimbal").strip()
+            ok, msg = gimbal_execute(action, body, sim=bool(self.sim))
+            text = ""
+            if isinstance(msg, dict):
+                if msg.get("hwApplied"):
+                    text = "ok"
+                elif msg.get("hwError"):
+                    text = "desired_ok;hw=" + str(msg.get("hwError"))[:80]
+                else:
+                    text = str(msg.get("detail") or "ok")
             else:
-                msg = {
-                    "header": {
-                        "stamp": {"sec": 0, "nanosec": 0},
-                        "frame_id": "",
-                    },
-                    "name": [
-                        "left_up_wheel_link_joint",
-                        "left_down_wheel_link_joint",
-                        "right_up_wheel_link_joint",
-                        "right_down_wheel_link_joint",
-                        "pt_base_link_to_pt_link1",
-                        "pt_link1_to_pt_link2",
-                    ],
-                    "position": [0.0, 0.0, 0.0, 0.0, pan_rad, tilt_rad],
-                    "velocity": [],
-                    "effort": [],
-                }
-                ok = self._ros_publish(
-                    "/ugv/gimbal_joint_cmd",
-                    "sensor_msgs/JointState",
-                    msg,
-                    adv_key="gimbal_joint_cmd",
-                )
-            self.publish_ack(request_id, ok, "gimbal.setAngle", "" if ok else "gimbal publish failed")
+                text = str(msg or "")
+            self.publish_ack(request_id, bool(ok), "gimbal.setAngle", text if ok else (text or "gimbal failed"))
         except Exception as e:
             self.publish_ack(request_id, False, "gimbal.setAngle", str(e))
+
+    def _handle_lift(self, payload, request_id, root):
+        """升降：与 Debug HTTP 同一 lift_local.execute。"""
+        self._cmd_stats["lift"] = int(self._cmd_stats.get("lift") or 0) + 1
+        try:
+            from lift_local import execute as lift_execute
+
+            action = str((payload or {}).get("action") or "getLiftStatus").strip()
+            ok, msg = lift_execute(action, payload or {})
+            detail = ""
+            if isinstance(msg, dict):
+                detail = json.dumps(msg, ensure_ascii=False)[:400]
+            else:
+                detail = str(msg or "")[:240]
+            self.publish_ack(request_id, bool(ok), "lift." + action, detail)
+        except Exception as e:
+            self.publish_ack(request_id, False, "lift.error", str(e))
 
     def _normalize_led_level(self, value, default=0.0):
         """灯亮度 0–255。兼容 on/true/1 开关语义（固件 IO 几乎看不见 1）。"""
@@ -1010,38 +1322,30 @@ class MqttAgent(object):
         return v
 
     def _handle_led(self, payload, request_id, root):
-        """补光灯：平台 cmd/led → 本机 rosbridge 发 /ugv/led_ctrl（T=132 IO4/IO5）。"""
+        """补光灯：平台 cmd/led → led_local（发 /ugv/led_ctrl + 落盘最后态）。"""
         self._cmd_stats["led"] += 1
         try:
-            # 兼容 {"on":true} / chassis|head / 根级字段
+            from led_local import set_led, get_led_state
+
             src = payload if isinstance(payload, dict) else {}
             if src.get("chassis") is None and src.get("head") is None and root.get("on") is not None:
                 src = dict(src)
                 src["on"] = root.get("on")
-            on_flag = src.get("on")
-            if on_flag is not None and src.get("chassis") is None and src.get("head") is None:
-                level = self._normalize_led_level(on_flag, 0.0)
-                chassis = level
-                head = level
-            else:
-                default = self._normalize_led_level(on_flag, 0.0) if on_flag is not None else 0.0
-                chassis = self._normalize_led_level(src.get("chassis"), default)
-                head = self._normalize_led_level(src.get("head"), default)
-            print("[agent] led set chassis=%.0f head=%.0f" % (chassis, head))
-            if self.sim:
-                ok = True
-            else:
-                msg = {
-                    "layout": {"dim": [], "data_offset": 0},
-                    "data": [chassis, head],
-                }
-                ok = self._ros_publish(
-                    "/ugv/led_ctrl",
-                    "std_msgs/Float32MultiArray",
-                    msg,
-                    adv_key="led_ctrl",
+            # getLed：只读落盘态
+            act = str(src.get("action") or "").strip()
+            if act in ("getLed", "led.get", "get"):
+                st = get_led_state()
+                self.publish_ack(request_id, True, "led.get", json.dumps(st, ensure_ascii=False))
+                return
+            ok, data = set_led(src, sim=bool(self.sim))
+            if ok and isinstance(data, dict):
+                print(
+                    "[agent] led set chassis=%.0f head=%.0f"
+                    % (float(data.get("chassis") or 0), float(data.get("head") or 0))
                 )
-            self.publish_ack(request_id, ok, "led.set", "" if ok else "led publish failed")
+                self.publish_ack(request_id, True, "led.set", "")
+            else:
+                self.publish_ack(request_id, False, "led.set", str(data or "led failed")[:160])
         except Exception as e:
             self.publish_ack(request_id, False, "led.set", str(e))
 
@@ -1055,8 +1359,18 @@ class MqttAgent(object):
             volume = 0.8
         if volume < 0:
             volume = 0.0
-        if volume > 1:
-            volume = 1.0
+        # 与调试台/:8020 一致：允许至 2.0（200% 软件放大）
+        if volume > 2:
+            volume = 2.0
+        spk = payload.get("ttsSpeaker")
+        if spk is None:
+            spk = payload.get("speaker")
+        try:
+            spk = int(spk) if spk is not None else None
+        except Exception:
+            spk = None
+        if spk is not None and (spk < 0 or spk > 173):
+            spk = None
         if not text:
             self.publish_ack(request_id, False, "tts.play", "text required")
             return
@@ -1066,13 +1380,17 @@ class MqttAgent(object):
         def _run():
             try:
                 if self.sim:
-                    print("[agent][sim] tts text=%s volume=%.2f" % (text, volume))
+                    print("[agent][sim] tts text=%s volume=%.2f spk=%s" % (text, volume, spk))
                     self.publish_ack(request_id, True, "tts.play", "")
                     return
                 import json as _json
                 import urllib.request
 
-                body = _json.dumps({"text": text, "volume": volume}, ensure_ascii=False).encode("utf-8")
+                body_obj = {"text": text, "volume": volume}
+                if spk is not None:
+                    body_obj["ttsSpeaker"] = spk
+                    body_obj["speaker"] = spk
+                body = _json.dumps(body_obj, ensure_ascii=False).encode("utf-8")
                 # 优先本机 :8020（本机容器多为 host 网络）；再试 Docker 网桥网关。
                 # 超时必须用标量秒数：机载 Python urllib 不接受 (connect, read) 元组。
                 preferred = (os.environ.get("XDZS_TTS_HOST") or "").strip()
@@ -1808,6 +2126,12 @@ class MqttAgent(object):
             except Exception as e:
                 print("[agent] navigateToPoseAndWait EXC", e)
                 self.publish_ack(request_id, False, "navigateToPoseAndWait", "导航失败，请稍后重试")
+            finally:
+                try:
+                    if self._control_lease:
+                        self._control_lease.set_pinned(False)
+                except Exception:
+                    pass
 
         threading.Thread(target=_run, name="nav-goal-wait", daemon=True).start()
 
@@ -2099,7 +2423,20 @@ class MqttAgent(object):
                     except Exception as e:
                         print("[agent] path_return skip:", e)
 
-                    # prefer_direct：pile/泊位贴墙时 Nav2 膨胀易失败，对齐普维直控贴桩
+                    def prox_snapshot():
+                        try:
+                            from proximity_local import fetch_proximity, get_params
+
+                            prox = fetch_proximity(force=False) or {}
+                            cfg = get_params() or {}
+                            if isinstance(prox, dict) and cfg.get("stopMm") is not None:
+                                prox = dict(prox)
+                                prox["stopMm"] = cfg.get("stopMm")
+                            return prox
+                        except Exception:
+                            return None
+
+                    # prefer_direct：贴桩直控；assist_nav_m=0 避免膨胀原点 Nav2 空转
                     dok, dmsg = dock_to_pose(
                         get_pose,
                         send_goal,
@@ -2111,6 +2448,8 @@ class MqttAgent(object):
                         dock_tol=dock_tol,
                         yaw_tol=yaw_tol,
                         prefer_direct=True,
+                        assist_nav_m=0.0,
+                        prox_snapshot=prox_snapshot,
                         abort_check=lambda: self._cruise_abort.is_set(),
                     )
                     if dok:
@@ -2167,6 +2506,11 @@ class MqttAgent(object):
             finally:
                 with self._cruise_lock:
                     self._cruise_active = False
+                try:
+                    if self._control_lease:
+                        self._control_lease.set_pinned(False)
+                except Exception:
+                    pass
 
         threading.Thread(target=_run, name="cruise-sm", daemon=True).start()
 
@@ -2218,6 +2562,19 @@ class MqttAgent(object):
                     # 与遥控一致：双写出口+入口，避免 smoother/behavior 刷零导致贴靠蠕不动
                     self._apply_dock_cmd_vel(float(lin), float(ang))
 
+                def prox_snapshot():
+                    try:
+                        from proximity_local import fetch_proximity, get_params
+
+                        prox = fetch_proximity(force=False) or {}
+                        cfg = get_params() or {}
+                        if isinstance(prox, dict) and cfg.get("stopMm") is not None:
+                            prox = dict(prox)
+                            prox["stopMm"] = cfg.get("stopMm")
+                        return prox
+                    except Exception:
+                        return None
+
                 def progress(stage, msg=""):
                     try:
                         body = {
@@ -2228,6 +2585,15 @@ class MqttAgent(object):
                             "theta": theta,
                             "ts": int(time.time() * 1000),
                         }
+                        # 对照观测：不对对接硬刹，只透出后方超声
+                        try:
+                            prox = prox_snapshot() or {}
+                            if isinstance(prox, dict) and prox.get("present"):
+                                body["rearMm"] = prox.get("minRearMm")
+                                body["zoneRear"] = prox.get("zoneRear")
+                                body["stopMm"] = prox.get("stopMm")
+                        except Exception:
+                            pass
                         self.publish(
                             "event/nav",
                             self.envelope("event", "nav.dock." + str(stage), body, request_id=request_id),
@@ -2269,7 +2635,15 @@ class MqttAgent(object):
                     except Exception as e:
                         print("[agent] dock path_return skip:", e)
 
-                # prefer_direct：默认直控贴目标（无视膨胀）；过远可先试一次 Nav2 拉近
+                # assist_nav 可由 payload 覆盖；默认 0=纯直控（贴桩/膨胀原点）
+                assist_nav_m = 0.0
+                if payload.get("assistNavM") is not None:
+                    try:
+                        assist_nav_m = float(payload.get("assistNavM"))
+                    except Exception:
+                        assist_nav_m = 0.0
+
+                # prefer_direct：直控贴目标（无视膨胀）；超声只观测/禁退，不硬刹
                 ok, msg = dock_to_pose(
                     get_pose,
                     send_goal,
@@ -2283,6 +2657,8 @@ class MqttAgent(object):
                     coarse_timeout_s=coarse_timeout,
                     fine_timeout_s=fine_timeout,
                     prefer_direct=True,
+                    assist_nav_m=assist_nav_m,
+                    prox_snapshot=prox_snapshot,
                     progress=progress,
                     abort_check=lambda: self._nav_wait_abort.is_set(),
                 )
@@ -2298,6 +2674,12 @@ class MqttAgent(object):
             except Exception as e:
                 print("[agent] dockToPose EXC", e)
                 self.publish_ack(request_id, False, "dockToPose", "对接失败，请稍后重试")
+            finally:
+                try:
+                    if self._control_lease:
+                        self._control_lease.set_pinned(False)
+                except Exception:
+                    pass
 
         threading.Thread(target=_run, name="dock-to-pose", daemon=True).start()
 
@@ -2785,8 +3167,9 @@ class MqttAgent(object):
         if now - float(self._last_odom_revive_mono or 0.0) < 60.0:
             return False
         self._last_odom_revive_mono = now
+        base_alive = self._base_node_alive()
         # 进程活着：优先重订 rosbridge，避免误杀
-        if self._base_node_alive() and str(reason).startswith(("stale", "never")):
+        if base_alive and str(reason).startswith(("stale", "never")):
             try:
                 self._resubscribe_ros_topics(force=True)
                 print("[agent] odom soft-resub reason=%s (base_node alive)" % reason)
@@ -2794,6 +3177,23 @@ class MqttAgent(object):
                 print("[agent] odom soft-resub err:", e)
             self._stop.wait(2.5)
             if self._odom_is_live():
+                try:
+                    import ops_log_local
+
+                    ops_log_local.note_action(
+                        "reviveOdomSoftResub",
+                        True,
+                        "base_node alive → resub only",
+                        context={
+                            "reason": str(reason)[:120],
+                            "baseNodeAlive": True,
+                            "mode": "soft_resub",
+                            "odomAgeMs": self._odom_age_ms(),
+                        },
+                        source="odom_watchdog",
+                    )
+                except Exception:
+                    pass
                 return True
             # 仍无消息才硬热启（本轮已占冷却，不会 5s 连环）
         try:
@@ -2802,6 +3202,24 @@ class MqttAgent(object):
             ok, msg = revive_odom()
             self._odom_revive_count = int(self._odom_revive_count) + 1
             print("[agent] odom revive reason=%s ok=%s msg=%s" % (reason, ok, msg))
+            try:
+                import ops_log_local
+
+                ops_log_local.note_action(
+                    "reviveOdom",
+                    bool(ok),
+                    msg or "",
+                    context={
+                        "reason": str(reason)[:120],
+                        "baseNodeAlive": bool(base_alive),
+                        "mode": "hard_revive",
+                        "odomAgeMs": self._odom_age_ms(),
+                        "odomReviveCount": int(self._odom_revive_count),
+                    },
+                    source="odom_watchdog",
+                )
+            except Exception:
+                pass
             # 给新进程 + rosbridge 发现时间；勿清成 0 以免 reason=never 每分钟连环杀
             self._last_odom_mono = time.time()
             self._last_odom_hdr = None
@@ -2810,6 +3228,18 @@ class MqttAgent(object):
             return bool(ok)
         except Exception as e:
             print("[agent] odom revive err:", e)
+            try:
+                import ops_log_local
+
+                ops_log_local.note_action(
+                    "reviveOdom",
+                    False,
+                    str(e),
+                    context={"reason": str(reason)[:120], "mode": "hard_revive"},
+                    source="odom_watchdog",
+                )
+            except Exception:
+                pass
             return False
 
     def _odom_watchdog_loop(self):
@@ -2906,7 +3336,13 @@ class MqttAgent(object):
             "amcl_cov_x": self._amcl_cov_x,
             "amcl_cov_y": self._amcl_cov_y,
         }
-        return build_health(ctx)
+        health = build_health(ctx)
+        try:
+            if self._control_lease:
+                health.update(self._control_lease.snapshot_for_health())
+        except Exception:
+            pass
+        return health
 
     def _on_mapping_status_changed(self, status, label, detail):
         """建图权威态落盘后立即上行。"""
@@ -3054,9 +3490,27 @@ class MqttAgent(object):
         except Exception as e:
             print("[agent] imu publish err:", e)
 
+    def _publish_ops_event(self, entry):
+        """机载运维日志单条上行 → event/ops（平台转 WS ops.appended）。"""
+        try:
+            body = entry if isinstance(entry, dict) else {"raw": str(entry)}
+            self.publish(
+                "event/ops",
+                self.envelope("event", "ops.appended", body),
+                qos=1,
+            )
+        except Exception as e:
+            print("[agent] ops publish err:", e)
+
     def _publish_health(self):
         try:
             health = self.build_health_snapshot()
+            try:
+                import ops_log_local
+
+                ops_log_local.observe_health(health)
+            except Exception:
+                pass
             self.publish(
                 "telemetry/health",
                 self.envelope("telemetry", "health.updated", health),

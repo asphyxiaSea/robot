@@ -111,6 +111,8 @@ ALLOWED = frozenset(
         "startMapping",
         "stopMapping",
         "saveMapping",
+        "startExplore",
+        "stopExplore",
         "ensureMadgwick",
         "reviveOdom",
         "ensureLaserFilter",
@@ -1220,9 +1222,12 @@ def start_nav2(payload):
     xdzs_ugv：与微雪共用 launch/参数，ENV_PREFIX 已带 DOMAIN=20；
     额外保底盘（YDLidar 路径不启 ugv_driver），且建图互斥用 toolbox 探测。
     """
-    map_dir = (payload or {}).get("mapDir") or ""
+    map_dir = str((payload or {}).get("mapDir") or "").strip()
     map_name = (payload or {}).get("mapName") or "map.yaml"
     map_id = str((payload or {}).get("mapId") or "").strip()
+    # 调试台下拉多为 map_list 子目录名；补成绝对路径再启 launch
+    if map_dir and ("/" not in map_dir) and ("\\" not in map_dir):
+        map_dir = _map_list_base().rstrip("/") + "/" + map_dir
     if not map_dir:
         return False, "mapDir required"
     # 任务占位中：禁止「无关」启栈；同任务内（mode 已是 MISSION 或显式 allowMission）放行
@@ -1540,6 +1545,24 @@ true
     return _run_shell(script, 45)
 
 
+def _formal_nav_alive():
+    """正式 ugv_nav nav.launch 是否在跑（与建图/探索互斥）。"""
+    ok_nav, msg_nav = _run_shell(
+        ENV_PREFIX
+        + r"""
+if pgrep -f '/opt/ros/.*/bin/ros2 launch [u]gv_nav nav.launch.py' >/dev/null 2>&1 \
+   || pgrep -f 'ros2 launch [u]gv_nav nav.launch' >/dev/null 2>&1; then
+  echo NAV_ALIVE
+else
+  echo NAV_ABSENT
+fi
+true
+""",
+        20,
+    )
+    return bool(ok_nav and "NAV_ALIVE" in str(msg_nav))
+
+
 def _start_mapping_xdzs(payload=None):
     """xdzs_ugv：先保底盘/odom(DOMAIN=20)+YDLidar，再启 async_slam_toolbox。"""
     busy = _mission_busy_reason()
@@ -1552,6 +1575,10 @@ def _start_mapping_xdzs(payload=None):
     if busy:
         return False, busy
     _set_mapping_status_safe("starting", detail="opening")
+    # 与微雪一致：正式导航在跑则拒绝（AMCL 与 SLAM 抢 map→odom）
+    if _formal_nav_alive():
+        _set_mapping_status_safe("failed", detail="nav_alive")
+        return False, "当前正在导航，请先关闭导航后再建图"
     ok_ch, msg_ch = ensure_chassis()
     if not ok_ch:
         _set_mapping_status_safe("failed", detail="chassis_failed")
@@ -1794,6 +1821,204 @@ def save_mapping(payload=None):
     return True, _json.dumps(body, ensure_ascii=False)
 
 
+_SLAM_NAV_PARAMS = (
+    "/home/ws/ugv_ws/src/ugv_main/ugv_nav/param/slam_nav.yaml"
+)
+
+
+def _explore_alive():
+    ok, msg = _run_shell(
+        "if pgrep -f '[e]xplore_node' >/dev/null 2>&1 "
+        "|| pgrep -f 'explore_lite/[e]xplore' >/dev/null 2>&1; then "
+        "echo EXPLORE_ALIVE; else echo EXPLORE_IDLE; fi",
+        15,
+    )
+    return bool(ok and "EXPLORE_ALIVE" in str(msg))
+
+
+def _slam_nav_alive():
+    """临时探索 Nav2（navigation_launch + slam_nav.yaml），非正式 nav.launch。
+
+    勿用「pgrep -af navigation_launch.py | grep slam_nav.yaml」写在同一条 bash -c：
+    探测命令行自带两串字会自命中，假阳后跳过启栈 → explore 干等 costmap。
+    """
+    ok, msg = _run_shell(
+        "ps -eo args= 2>/dev/null | grep '[n]avigation_launch.py' | grep -F 'slam_nav.yaml' "
+        ">/dev/null && echo SLAM_NAV_ALIVE || echo SLAM_NAV_IDLE",
+        15,
+    )
+    return bool(ok and "SLAM_NAV_ALIVE" in str(msg))
+
+
+def _explore_costmap_ready():
+    """临时 Nav2 的 global costmap 是否已有发布者（探索可订阅）。"""
+    ok, msg = _run_shell(
+        ENV_PREFIX
+        + "timeout 8 ros2 topic info /global_costmap/costmap 2>/dev/null | "
+        "grep -E 'Publisher count: *[1-9]' >/dev/null "
+        "&& echo COSTMAP_OK || echo COSTMAP_IDLE",
+        20,
+    )
+    return bool(ok and "COSTMAP_OK" in str(msg))
+
+
+def _explore_log_connected():
+    """explore_lite 是否已连上导航（不再只 Waiting for costmap）。"""
+    ok, msg = _run_shell(
+        "tail -80 /tmp/explore_lite.log 2>/dev/null | "
+        "grep -E 'Connected to move_base|Got a new plan|Move Base' >/dev/null "
+        "&& echo EXPLORE_READY || echo EXPLORE_WAIT",
+        15,
+    )
+    return bool(ok and "EXPLORE_READY" in str(msg))
+
+
+def start_explore(payload=None):
+    """建图中启自动探索：临时 slam_nav + explore_lite（对齐业务 autoExploreStart）。
+
+    正式 Nav2 在跑则拒绝；须建图进程在。
+    """
+    payload = payload or {}
+    if _formal_nav_alive():
+        return False, "当前正在导航，请先关闭导航后再自动探索"
+    ok_map, msg_map = _run_shell(_mapping_alive_script(), 25)
+    if "MAPPING_ALIVE" not in str(msg_map):
+        return False, "请先开始建图，再建图完成一段时间后启动自动探索"
+    if _explore_alive():
+        # 进程在但可能干等 costmap：未真正连上则清掉重来
+        if _explore_log_connected() or (_slam_nav_alive() and _explore_costmap_ready()):
+            return True, "自动探索已在运行"
+        stop_explore({})
+
+    # 临时 Nav2（SLAM 定位参数）；勿用 slam_nav.launch
+    if not _slam_nav_alive():
+        launch_nav = (
+            ENV_PREFIX
+            + "rm -f /tmp/slam_nav_explore.log\n"
+            + "nohup ros2 launch nav2_bringup navigation_launch.py "
+            "use_sim_time:=false use_composition:=False autostart:=true "
+            "params_file:=" + _SLAM_NAV_PARAMS + " "
+            ">/tmp/slam_nav_explore.log 2>&1 &\n"
+            "sleep 5\n"
+            "echo SLAM_NAV_SENT\n"
+            "true\n"
+        )
+        ok_n, msg_n = _run_shell(launch_nav, 60)
+        if not ok_n:
+            return False, "临时导航启动失败:" + str(msg_n)[:160]
+        # 冷启 costmap 常需十余秒；alive + publisher 双门禁
+        ready = False
+        for _ in range(8):
+            time.sleep(2)
+            ctrl_ok, ctrl_msg = _run_shell(
+                "pgrep -f '[c]ontroller_server' >/dev/null && echo CTRL_OK || echo CTRL_IDLE",
+                10,
+            )
+            has_ctrl = bool(ctrl_ok and "CTRL_OK" in str(ctrl_msg))
+            if _slam_nav_alive() and (has_ctrl or _explore_costmap_ready()):
+                ready = True
+                break
+        if not ready and not _slam_nav_alive():
+            tail = _run_shell(
+                "tail -40 /tmp/slam_nav_explore.log 2>/dev/null || true", 15
+            )[1]
+            return False, "临时导航未起来:" + str(tail or msg_n)[:200]
+        if not _explore_costmap_ready():
+            # 再给 costmap 一点时间
+            for _ in range(6):
+                time.sleep(2)
+                if _explore_costmap_ready():
+                    break
+            if not _explore_costmap_ready():
+                tail = _run_shell(
+                    "tail -40 /tmp/slam_nav_explore.log 2>/dev/null || true", 15
+                )[1]
+                return False, (
+                    "临时导航 costmap 未就绪，请稍后再试或先遥控扩大白区。"
+                    + str(tail or "")[:160]
+                )
+    # 无 CM 时补 smoothed→cmd_vel 中继
+    try:
+        _ensure_cmd_vel_smoothed_relay()
+    except Exception:
+        pass
+    time.sleep(1)
+
+    explore_cmd = (
+        ENV_PREFIX
+        + "rm -f /tmp/explore_lite.log\n"
+        + "nohup ros2 run explore_lite explore --ros-args "
+        "-p use_sim_time:=false "
+        "-p costmap_topic:=/global_costmap/costmap "
+        "-p costmap_updates_topic:=/global_costmap/costmap_updates "
+        "-p min_frontier_size:=0.05 "
+        "-p return_to_init:=false "
+        "-p progress_timeout:=300.0 "
+        "-p planner_frequency:=0.25 "
+        "-r __node:=explore_node "
+        "-r /tf:=tf -r /tf_static:=tf_static "
+        ">/tmp/explore_lite.log 2>&1 &\n"
+        "sleep 2\n"
+        "echo EXPLORE_SENT\n"
+        "true\n"
+    )
+    ok_e, msg_e = _run_shell(explore_cmd, 40)
+    if not ok_e:
+        return False, "自动探索启动失败:" + str(msg_e)[:160]
+    # 须真正连上导航，禁止「进程在、只 Waiting for costmap」假成功
+    for _ in range(10):
+        time.sleep(1.5)
+        if not _explore_alive():
+            break
+        if _explore_log_connected():
+            return True, "自动探索已启动，请确认电量并注意周围安全"
+        # 已有代价地图且进程仍在：多数现场随后会 Connected
+        if _explore_costmap_ready() and _ > 4:
+            return True, "自动探索已启动，请确认电量并注意周围安全"
+    tail = _run_shell("tail -40 /tmp/explore_lite.log 2>/dev/null || true", 15)[1]
+    if _explore_alive() and "Waiting for costmap" in str(tail):
+        stop_explore({})
+        return False, (
+            "自动探索在等 costmap 未连上导航，已停止。请确认临时导航已起，"
+            "并先遥控扩大白区后再试。" + str(tail)[:120]
+        )
+    if _explore_alive():
+        return True, "自动探索已启动，请确认电量并注意周围安全"
+    return False, (
+        "自动探索未能持续运行：附近可走区域可能不足，请先遥控扩大白区。"
+        + str(tail or "")[:160]
+    )
+
+
+def stop_explore(payload=None):
+    """停 explore_lite；刹停残留目标；不杀建图。临时 slam_nav 一并清掉以免抢 map。"""
+    script = (
+        ENV_PREFIX
+        + r"""
+pkill -TERM -f 'explore_node|explore_lite' 2>/dev/null || true
+pkill -TERM -f 'explore_lite/[e]xplore' 2>/dev/null || true
+sleep 1
+pkill -KILL -f 'explore_node|explore_lite' 2>/dev/null || true
+# 临时探索 Nav2（带 slam_nav.yaml）；勿误杀正式 nav.launch；勿用会自命中的 pgrep|grep 同串
+PIDS=$(ps -eo pid=,args= 2>/dev/null | grep '[n]avigation_launch.py' | grep -F 'slam_nav.yaml' | awk '{print $1}' || true)
+for p in $PIDS; do kill -TERM "$p" 2>/dev/null || true; done
+sleep 1
+for p in $PIDS; do kill -KILL "$p" 2>/dev/null || true; done
+# 零速
+timeout 2 ros2 topic pub --once /cmd_vel geometry_msgs/msg/Twist \
+  "{linear: {x: 0.0, y: 0.0, z: 0.0}, angular: {x: 0.0, y: 0.0, z: 0.0}}" >/dev/null 2>&1 || true
+timeout 2 ros2 topic pub --once /cmd_vel_nav geometry_msgs/msg/Twist \
+  "{linear: {x: 0.0, y: 0.0, z: 0.0}, angular: {x: 0.0, y: 0.0, z: 0.0}}" >/dev/null 2>&1 || true
+echo EXPLORE_STOPPED
+true
+"""
+    )
+    ok, msg = _run_shell(script, 40)
+    if ok and "EXPLORE_STOPPED" in str(msg):
+        return True, "自动探索已停止"
+    return bool(ok), str(msg or "stopExplore done")[:200]
+
+
 def ensure_madgwick():
     """本机现行策略：禁止 imu_filter_madgwick。
 
@@ -1943,6 +2168,10 @@ def execute(action, payload=None, sim=False):
             return stop_mapping(payload or {})
         if action == "saveMapping":
             return save_mapping(payload or {})
+        if action == "startExplore":
+            return start_explore(payload or {})
+        if action == "stopExplore":
+            return stop_explore(payload or {})
         if action == "ensureMadgwick":
             return ensure_madgwick()
         if action == "reviveOdom":

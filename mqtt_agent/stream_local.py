@@ -15,7 +15,10 @@ import subprocess
 import threading
 import time
 
-ALLOWED = frozenset(["startPush", "stopPush", "captureStill", "grabFrame"])
+ALLOWED = frozenset([
+    "startPush", "stopPush", "captureStill", "captureDepthStill", "grabFrame",
+    "setCameraGimbalLink",
+])
 
 _lock = threading.Lock()
 # cameraId → {"proc": Popen, "startedAt": float}
@@ -73,7 +76,11 @@ def _load_cameras_yaml(path=None):
 
 
 def _default_capabilities(gimbal=False):
-    """默认能力位（无 yaml 时的兜底）。"""
+    """默认能力位（无 yaml 时的兜底）。
+
+    capabilities.gimbal：是否**关联云台**（用途绑定），不是机型名「云台相机」。
+    任意一路相机都可设 true；与 sourceType / 安装位置正交。
+    """
     return {
         "gimbal": bool(gimbal),
         "panRange": [-180, 180] if gimbal else None,
@@ -290,13 +297,16 @@ def _oak_present():
 
 
 def _oak_camera_entries(available):
-    """OAK-D-Lite：彩色 IMX214 + 黑白 OV7251；直播走宿主机 depthai→RTMP。"""
+    """OAK-D-Lite：物理 1 USB；彩色 + 双目黑白；直播走宿主机 depthai→RTMP。"""
     return [
         {
             "id": "oak_rgb",
             "name": "OAK 彩色（高清）",
             "sourceType": "oak",
             "device": "",
+            "groupId": "oak_d",
+            "groupName": "OAK 模组",
+            "streamRole": "rgb",
             "roles": ["preview", "oakHdCapture", "capture"],
             "available": bool(available),
             "capabilities": {
@@ -305,6 +315,7 @@ def _oak_camera_entries(available):
                 "oakHdCapture": True,
                 "pip": True,
                 "mono": False,
+                "depthCapable": True,
                 "focusModes": ["auto", "fixed"],
                 "resolutions": [
                     [640, 360],
@@ -314,7 +325,7 @@ def _oak_camera_entries(available):
                     [4208, 3120],
                 ],
                 "fpsMax": 30,
-                "note": "直播：宿主机 depthai H264→RTMP；高清 still 另路径",
+                "note": "同一 MyriadX 模组彩色头；直播 depthai→RTMP",
             },
             "defaults": {"width": 1280, "height": 720, "fps": 15},
         },
@@ -323,6 +334,9 @@ def _oak_camera_entries(available):
             "name": "OAK 黑白（工业）",
             "sourceType": "oak",
             "device": "",
+            "groupId": "oak_d",
+            "groupName": "OAK 模组",
+            "streamRole": "mono",
             "roles": ["preview", "oakHdCapture", "capture"],
             "available": bool(available),
             "capabilities": {
@@ -331,10 +345,11 @@ def _oak_camera_entries(available):
                 "oakHdCapture": True,
                 "pip": True,
                 "mono": True,
+                "depthCapable": True,
                 "focusModes": ["fixed"],
                 "resolutions": [[640, 480]],
                 "fpsMax": 30,
-                "note": "全局快门直播；默认画中画辅路",
+                "note": "同一 MyriadX 模组双目之一；与彩色互斥",
             },
             "defaults": {"width": 640, "height": 480, "fps": 15},
         },
@@ -437,16 +452,24 @@ def _merge_oak_into_catalog(cams):
     if not isinstance(cams, list):
         return cams
     present = _oak_present()
-    has_yaml = os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "cameras.yaml"))
     by_id = {str(c.get("id") or ""): c for c in cams if isinstance(c, dict)}
     for oak in _oak_camera_entries(True):
         oid = oak["id"]
         if oid in by_id:
             existing = by_id[oid]
-            # yaml 已登记或宿主机可见 → 目录可用（直播仍看 liveStream=false）
-            existing["available"] = True if (has_yaml or present) else bool(present)
+            # 以真探/标记为准；勿因「有任意 cameras.yaml」就假装 OAK 可用
+            existing["available"] = bool(present)
             if not existing.get("sourceType"):
                 existing["sourceType"] = "oak"
+            for gk in ("groupId", "groupName", "streamRole"):
+                if not existing.get(gk) and oak.get(gk):
+                    existing[gk] = oak.get(gk)
+            if not existing.get("groupId"):
+                existing["groupId"] = "oak_d"
+                existing["groupName"] = existing.get("groupName") or "OAK 模组"
+                existing["streamRole"] = existing.get("streamRole") or (
+                    "mono" if oid == "oak_mono" else "rgb"
+                )
             caps = existing.get("capabilities")
             if not isinstance(caps, dict):
                 caps = {}
@@ -454,16 +477,73 @@ def _merge_oak_into_catalog(cams):
             for k, v in (oak.get("capabilities") or {}).items():
                 if k not in caps or caps.get(k) is None:
                     caps[k] = v
-            # 产品目录：OAK 已接宿主机直播
             if "liveStream" not in caps or caps.get("liveStream") is False:
                 caps["liveStream"] = True
+            # 景深：OAK-D 系 RGB+双目，逻辑上标 depthCapable（非每路都能出深度图）
+            if "depthCapable" not in caps:
+                caps["depthCapable"] = True
             continue
         entry = dict(oak)
         entry["available"] = bool(present)
-        # yaml 未登记该 id 时：仅探测到 OAK 才追加（避免海康-only yaml 被塞 oak）
+        # yaml 未登记该 id 时：仅探测到 OAK 才追加
         if not present:
             continue
+        caps = entry.get("capabilities") or {}
+        caps["depthCapable"] = True
+        entry["capabilities"] = caps
         cams.append(entry)
+    return cams
+
+
+def _merge_v4l2_into_catalog(cams):
+    """yaml 已有海康等时，仍把未登记的可采集 /dev/video* 并进目录。
+
+    避免「只写了 hik_front」时现场 USB（如 Xitech）永远不出现在 listCameras。
+    """
+    if not isinstance(cams, list):
+        return cams
+    claimed = set()
+    for c in cams:
+        if not isinstance(c, dict):
+            continue
+        st = str(c.get("sourceType") or "")
+        if st in ("hikrobot", "oak", "ros_topic"):
+            continue
+        dev = str(c.get("device") or "").strip()
+        if dev:
+            claimed.add(dev)
+    live = _list_capture_devices()
+    next_idx = 0
+    for c in cams:
+        if isinstance(c, dict) and str(c.get("id") or "").startswith("usb_"):
+            next_idx += 1
+    for dev in live:
+        if dev in claimed:
+            continue
+        card = _v4l2_card_name(dev)
+        # 已有 usb_* 时从 usb_2 起；首颗额外 USB 用 usb_xitech 风格 id 不稳定，统一 usb_N
+        next_idx += 1
+        cam_id = "usb_%d" % next_idx
+        # 避免与 yaml 已占 id 冲突
+        existing_ids = {str(x.get("id") or "") for x in cams if isinstance(x, dict)}
+        while cam_id in existing_ids:
+            next_idx += 1
+            cam_id = "usb_%d" % next_idx
+        caps = _enrich_capabilities(None, dev, gimbal=False)
+        cams.append(
+            {
+                "id": cam_id,
+                "name": _auto_camera_name(next_idx - 1, card),
+                "sourceType": "v4l2",
+                "device": dev,
+                "roles": ["preview", "capture"],
+                "available": True,
+                "capabilities": caps,
+                "defaults": {"width": 1280, "height": 720, "fps": 15},
+                "note": "自动发现（未在 cameras.yaml 登记）",
+            }
+        )
+        claimed.add(dev)
     return cams
 
 
@@ -534,6 +614,21 @@ def discover_cameras(default_device=None, camera_topic=None, cameras_yaml=None):
                 "available": available,
                 "capabilities": caps,
             }
+            if raw.get("model"):
+                item["model"] = str(raw.get("model"))
+            # 物理模组分组（如 OAK：1 USB / 3 传感器 → 多子流）
+            if raw.get("groupId"):
+                item["groupId"] = str(raw.get("groupId"))
+            if raw.get("groupName"):
+                item["groupName"] = str(raw.get("groupName"))
+            if raw.get("streamRole"):
+                item["streamRole"] = str(raw.get("streamRole"))
+            if source_type == "oak" and not item.get("groupId"):
+                item["groupId"] = "oak_d"
+                item["groupName"] = item.get("groupName") or "OAK 模组"
+                item["streamRole"] = item.get("streamRole") or (
+                    "mono" if "mono" in cam_id else "rgb"
+                )
             if raw.get("defaults") and isinstance(raw.get("defaults"), dict):
                 item["defaults"] = dict(raw["defaults"])
             if raw.get("topic"):
@@ -583,12 +678,13 @@ def discover_cameras(default_device=None, camera_topic=None, cameras_yaml=None):
                 cams[0]["sourceType"] = "ros_topic"
             default_id = cams[0]["id"] if cams else "usb_front"
 
-    _merge_oak_into_catalog(cams)
     _merge_hik_into_catalog(cams)
+    _merge_oak_into_catalog(cams)
+    _merge_v4l2_into_catalog(cams)
 
     if cams and not any(c.get("id") == default_id for c in cams):
         default_id = cams[0]["id"]
-    # 无 V4L2 时默认改海康（原型机）
+    # 无可用默认时优先海康（原型机）
     if default_id == "usb_front":
         for c in cams:
             if str(c.get("id") or "") == "hik_front" and c.get("available") is not False:
@@ -709,7 +805,11 @@ def _default_gateway():
 
 
 def _oak_ssh_hosts():
-    """容器内访问宿主机 OAK ctl：优先 Docker bridge，勿用局域网默认路由。"""
+    """容器内访问宿主机 OAK/Hik ctl。
+
+    优先：环境变量 / oak_ssh.env → 127.0.0.1（host 网）→ 172.17.0.1（桥接）。
+    **禁止**写死旧局域网 IP（.176/.184）；换机后会假失败到离线地址。
+    """
     env = (os.environ.get("XDZS_OAK_SSH_HOST") or "").strip()
     from_file = ""
     try:
@@ -725,11 +825,15 @@ def _oak_ssh_hosts():
     except Exception:
         pass
     hosts = []
-    # host 网络 Agent 用 127.0.0.1；桥接网络用 docker0 172.17.0.1
-    for h in ("127.0.0.1", "172.17.0.1", env, from_file, "192.168.1.176", "192.168.1.184"):
+    # env/file 优先，便于现场覆盖；再本机回环与 docker0
+    for h in (env, from_file, "127.0.0.1", "172.17.0.1"):
         if not h or h in hosts:
             continue
         if h in ("host.docker.internal",):
+            continue
+        # 拒绝明显过期的历史默认（若误写进 env 也会踩坑，故显式丢掉）
+        if h in ("192.168.1.176", "192.168.1.184", "192.168.1.167"):
+            print("[stream_local] skip stale OAK_SSH_HOST=%s" % h)
             continue
         hosts.append(h)
     return hosts
@@ -937,7 +1041,13 @@ def _start_hik_push(camera_id, rtmp_url, width, height, fps, sim=False, payload=
     if not ok:
         return False, msg
     with _lock:
-        _procs[camera_id] = {"proc": None, "startedAt": time.time(), "hikHost": True}
+        _procs[camera_id] = {
+            "proc": None,
+            "startedAt": time.time(),
+            "hikHost": True,
+            "rtmpUrl": rtmp_url,
+            "sourceType": "hikrobot",
+        }
     return True, msg
 
 
@@ -945,7 +1055,13 @@ def _start_oak_push(camera_id, rtmp_url, width, height, fps, sim=False):
     """OAK 启推：宿主机 depthai；彩色/黑白共用一块模组，启任一路前先停全部 OAK。"""
     if sim:
         with _lock:
-            _procs[camera_id] = {"proc": None, "startedAt": time.time(), "oakHost": True}
+            _procs[camera_id] = {
+                "proc": None,
+                "startedAt": time.time(),
+                "oakHost": True,
+                "rtmpUrl": rtmp_url,
+                "sourceType": "oak",
+            }
         return True, "sim_started:%s" % camera_id
     # 直播分辨率封顶，避免拖垮 Myriad
     w = int(width or 1280)
@@ -986,7 +1102,13 @@ def _start_oak_push(camera_id, rtmp_url, width, height, fps, sim=False):
     if not ok:
         return False, msg
     with _lock:
-        _procs[camera_id] = {"proc": None, "startedAt": time.time(), "oakHost": True}
+        _procs[camera_id] = {
+            "proc": None,
+            "startedAt": time.time(),
+            "oakHost": True,
+            "rtmpUrl": rtmp_url,
+            "sourceType": "oak",
+        }
     return True, msg
 
 
@@ -1180,7 +1302,13 @@ def start_push(payload, sim=False):
                 stderr=subprocess.STDOUT,
                 preexec_fn=os.setsid,
             )
-            _procs[camera_id] = {"proc": proc, "startedAt": time.time()}
+            _procs[camera_id] = {
+                "proc": proc,
+                "startedAt": time.time(),
+                "rtmpUrl": rtmp_url,
+                "device": device,
+                "sourceType": "v4l2",
+            }
             time.sleep(0.8)
             if proc.poll() is not None:
                 code = proc.returncode
@@ -1214,6 +1342,12 @@ def execute(action, payload, sim=False):
         return start_push(payload or {}, sim=sim)
     if action == "captureStill":
         return capture_still(payload or {}, sim=sim)
+    if action == "captureDepthStill":
+        p = dict(payload or {})
+        p["mode"] = "depth"
+        return capture_still(p, sim=sim)
+    if action == "setCameraGimbalLink":
+        return set_camera_gimbal_link(payload or {}, sim=sim)
     if action == "grabFrame":
         return grab_frame(payload or {}, sim=sim)
     return stop_push((payload or {}).get("cameraId"), sim=sim)
@@ -1259,21 +1393,463 @@ def grab_frame(payload, sim=False):
             return True, "path=%s;%s" % (path, line[:120])
         except Exception:
             return True, "path=%s;%s" % (out_path, body[:160])
-    # 非海康：暂无旁路 preview；提示先推流或用 captureStill
+    # 非海康：推流中从 RTMP 截一帧（不停播；设备已被 ffmpeg 独占，不能再开 v4l2）
     with _lock:
-        pushing = camera_id in _procs
+        entry = dict(_procs.get(camera_id) or {})
+        pushing = bool(entry)
     if not pushing:
         return False, "need_start_push:%s" % camera_id
-    return False, "grab_unsupported_source:%s" % camera_id
+    rtmp_url = str(entry.get("rtmpUrl") or "").strip()
+    if not rtmp_url.startswith("rtmp://"):
+        return False, "grab_no_rtmp:%s" % camera_id
+    out_path = _still_out_path(payload, default="/tmp/usb_grab.jpg")
+    try:
+        if os.path.isfile(out_path):
+            try:
+                os.remove(out_path)
+            except Exception:
+                pass
+        cmd = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-i",
+            rtmp_url,
+            "-frames:v",
+            "1",
+            "-q:v",
+            "3",
+            out_path,
+        ]
+        proc = subprocess.run(cmd, capture_output=True, timeout=12)
+        if proc.returncode != 0 or (not os.path.isfile(out_path)) or os.path.getsize(out_path) < 64:
+            err = (proc.stderr or b"").decode("utf-8", "replace")[:160]
+            return False, "grab_rtmp_failed:%s" % (err or camera_id)
+        # 供 Agent _grab_ack_extra 读盘填 jpegBase64
+        return True, "path=%s" % out_path
+    except subprocess.TimeoutExpired:
+        return False, "grab_rtmp_timeout:%s" % camera_id
+    except FileNotFoundError:
+        return False, "ffmpeg_not_found"
+    except Exception as e:
+        return False, "grab_rtmp_err:%s" % str(e)[:120]
+
+
+def _still_out_path(payload, default="/tmp/hik_web.jpg"):
+    """静帧落盘：强制 /tmp 单层文件名，便于调试台 /api/camera/jpeg 读取。"""
+    raw = str((payload or {}).get("outPath") or default).strip() or default
+    base = os.path.basename(raw.replace("\\", "/"))
+    if (not base) or (".." in base) or (not base.lower().endswith((".jpg", ".jpeg", ".png"))):
+        base = "hik_web.jpg"
+    return "/tmp/" + base
+
+
+# 调试台预览可带较大 base64；MQTT ack 侧 Agent 另有体积门禁
+_STILL_JPEG_B64_MAX = 2 * 1024 * 1024
+
+
+def _is_jpeg_bytes(raw):
+    """是否为 JPEG 魔数（避免 SSH 警告污染写坏预览图）。"""
+    return bool(raw) and len(raw) >= 3 and raw[0:2] == b"\xff\xd8"
+
+
+def _materialize_jpeg_local(path, jpeg_b64=None):
+    """把宿主机 JPG 落到容器可见的 /tmp/<basename>（调试台 jpeg 接口用）。
+
+    注意：SSH stderr 不得并入 stdout，否则会把 Warning 写进 jpg 头导致浏览器破图。
+    """
+    import base64
+
+    base = os.path.basename(str(path or "hik_web.jpg"))
+    local = "/tmp/" + base
+    raw = None
+    if jpeg_b64:
+        try:
+            raw = base64.b64decode(jpeg_b64)
+        except Exception:
+            raw = None
+        if raw is not None and not _is_jpeg_bytes(raw):
+            raw = None
+    if raw is None:
+        # 经 SSH 从宿主机拉字节（容器 /tmp ≠ 宿主机 /tmp）
+        remote = (
+            "python3 -c \"import sys; p=sys.argv[1]; d=open(p,'rb').read(); "
+            "sys.stdout.buffer.write(d)\" %s" % _shell_quote(path)
+        )
+        user = (os.environ.get("XDZS_OAK_SSH_USER") or "jetson").strip()
+        password = os.environ.get("XDZS_OAK_SSH_PASS") or "jetson"
+        for host in _oak_ssh_hosts():
+            try:
+                if _which("sshpass"):
+                    cmd = [
+                        "sshpass", "-p", password, "ssh",
+                        "-o", "StrictHostKeyChecking=no",
+                        "-o", "UserKnownHostsFile=/dev/null",
+                        "-o", "LogLevel=ERROR",
+                        "-o", "ConnectTimeout=6",
+                        "%s@%s" % (user, host), remote,
+                    ]
+                elif _which("ssh"):
+                    cmd = [
+                        "ssh", "-o", "StrictHostKeyChecking=no",
+                        "-o", "BatchMode=yes",
+                        "-o", "LogLevel=ERROR",
+                        "-o", "ConnectTimeout=6",
+                        "%s@%s" % (user, host), remote,
+                    ]
+                else:
+                    return local, None
+                # stderr 丢弃，禁止污染 JPEG
+                raw = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, timeout=30)
+                if _is_jpeg_bytes(raw):
+                    break
+                raw = None
+            except Exception:
+                raw = None
+                continue
+    if not raw or not _is_jpeg_bytes(raw):
+        return local, None
+    try:
+        with open(local, "wb") as f:
+            f.write(raw)
+    except Exception:
+        pass
+    return local, raw
+
+
+def _still_msg_with_jpeg(path, ctl_msg):
+    """统一静帧成功 msg：优先 ctl JSON（含 jpegBase64），并物化到容器 /tmp。"""
+    import base64
+    import json as _json
+
+    body = (ctl_msg or "").strip()
+    line = ""
+    try:
+        line = [ln for ln in body.splitlines() if ln.strip()][-1]
+    except Exception:
+        line = body
+    obj = None
+    if line.startswith("{"):
+        try:
+            obj = _json.loads(line)
+        except Exception:
+            obj = None
+    if isinstance(obj, dict) and obj.get("ok") is False:
+        return False, line or body or "still_failed"
+    path = (obj.get("path") if isinstance(obj, dict) else None) or path
+    b64 = obj.get("jpegBase64") if isinstance(obj, dict) else None
+    local, raw = _materialize_jpeg_local(path, b64)
+    if isinstance(obj, dict):
+        obj = dict(obj)
+        obj["path"] = local
+        obj["ok"] = True
+        # 清掉宿主机侧 too_large 标记；以容器侧体积为准重算
+        obj.pop("jpegSkip", None)
+        if b64 and raw and _is_jpeg_bytes(raw) and len(raw) <= _STILL_JPEG_B64_MAX:
+            obj["jpegBase64"] = b64
+            obj["jpegBytes"] = len(raw)
+        elif raw and _is_jpeg_bytes(raw) and len(raw) <= _STILL_JPEG_B64_MAX:
+            obj["jpegBase64"] = base64.b64encode(raw).decode("ascii")
+            obj["jpegBytes"] = len(raw)
+        elif raw and _is_jpeg_bytes(raw):
+            obj["jpegBytes"] = len(raw)
+            obj["jpegSkip"] = "too_large:%d" % len(raw)
+        return True, _json.dumps(obj, ensure_ascii=False)
+    # 无 JSON：拼 path + 可选 b64
+    out = {"ok": True, "path": local, "message": (line or body)[:160]}
+    if raw and _is_jpeg_bytes(raw) and len(raw) <= _STILL_JPEG_B64_MAX:
+        out["jpegBase64"] = base64.b64encode(raw).decode("ascii")
+        out["jpegBytes"] = len(raw)
+    elif raw and _is_jpeg_bytes(raw):
+        out["jpegBytes"] = len(raw)
+        out["jpegSkip"] = "too_large:%d" % len(raw)
+    return True, _json.dumps(out, ensure_ascii=False)
+
+
+def _resolve_v4l2_device(camera_id, payload):
+    """从 payload / 目录解析 UVC 设备节点。"""
+    dev = str((payload or {}).get("device") or "").strip()
+    if dev.startswith("/dev/"):
+        return dev
+    try:
+        catalog = discover_cameras() or {}
+        for c in (catalog.get("cameras") or []):
+            if not isinstance(c, dict):
+                continue
+            if str(c.get("id") or "") != str(camera_id):
+                continue
+            d = str(c.get("device") or "").strip()
+            if d.startswith("/dev/"):
+                return d
+    except Exception:
+        pass
+    return ""
+
+
+def _usb_still_to_json(out_path, source="v4l2"):
+    """读已落盘 JPG，组装调试台可用的 JSON（含 jpegBase64）。"""
+    import base64
+    import json as _json
+
+    if not (os.path.isfile(out_path) and os.path.getsize(out_path) > 0):
+        return False, '{"ok":false,"message":"usb_still_empty"}'
+    with open(out_path, "rb") as f:
+        raw = f.read()
+    if not _is_jpeg_bytes(raw):
+        return False, '{"ok":false,"message":"usb_still_not_jpeg"}'
+    obj = {
+        "ok": True,
+        "path": out_path,
+        "jpegBytes": len(raw),
+        "source": source,
+    }
+    if len(raw) <= _STILL_JPEG_B64_MAX:
+        obj["jpegBase64"] = base64.b64encode(raw).decode("ascii")
+    else:
+        obj["jpegSkip"] = "too_large:%d" % len(raw)
+    return True, _json.dumps(obj, ensure_ascii=False)
+
+
+def _pick_uvc_mjpeg_size(want_w):
+    """在 Xitech 等常见 MJPEG 离散档里选不超过 want_w 的最大档。
+
+    禁止默默落到 YUYV：不指定 -input_format 时 ffmpeg 常开 YUYV → 偏绿/缺红。
+    """
+    want = max(160, min(2592, int(want_w or 1280)))
+    # 与 video0 MJPG 枚举对齐（从大到小）
+    sizes = (
+        (2592, 1944), (2048, 1536), (1920, 1080), (1280, 960),
+        (1280, 720), (1024, 768), (800, 600), (640, 480), (320, 240),
+    )
+    for w, h in sizes:
+        if w <= want:
+            return w, h
+    return 640, 480
+
+
+def _usb_prepare_v4l2_controls(device):
+    """静帧前尽量恢复 AWB，并把异常拉高的 brightness 拉回默认。
+
+    现场曾见 brightness=50（default=0）+ 误走 YUYV → 暗绿偏色。
+    """
+    try:
+        subprocess.call(
+            ["v4l2-ctl", "-d", device, "--set-ctrl=white_balance_automatic=1"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+        )
+        subprocess.call(
+            ["v4l2-ctl", "-d", device, "--set-ctrl=brightness=0"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+        )
+        subprocess.call(
+            ["v4l2-ctl", "-d", device, "--set-ctrl=hue=0"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+        )
+    except Exception:
+        pass
+
+
+def _usb_container_ffmpeg_still(device, out_path, width=1280):
+    """容器内 ffmpeg 强制 MJPEG 采帧（禁止 YUYV 兜底偏绿）。"""
+    vw, vh = _pick_uvc_mjpeg_size(width)
+    _usb_prepare_v4l2_controls(device)
+    try:
+        if os.path.isfile(out_path):
+            os.remove(out_path)
+    except Exception:
+        pass
+    # 单帧 MJPEG + 离散分辨率。勿用 -frames:v N -update（旧 ffmpeg 易写出坏色帧）
+    cmd = [
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "v4l2",
+        "-input_format", "mjpeg",
+        "-video_size", "%dx%d" % (vw, vh),
+        "-framerate", "30",
+        "-i", device,
+        "-frames:v", "1",
+        "-q:v", "3",
+        out_path,
+    ]
+    try:
+        subprocess.check_output(cmd, stderr=subprocess.STDOUT, timeout=20)
+        if os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
+            return _usb_still_to_json(out_path, source="v4l2_mjpeg")
+        return False, "usb_ffmpeg_empty"
+    except Exception as e:
+        return False, "usb_ffmpeg_failed:%s" % str(e)[:200]
+
+
+def _usb_host_opencv_still(device, out_path, width=1280):
+    """宿主机 OpenCV 兜底：强制 MJPG FOURCC，读多帧取末帧。"""
+    vw, vh = _pick_uvc_mjpeg_size(width)
+    idx = 0
+    try:
+        if str(device).startswith("/dev/video"):
+            idx = int(str(device).replace("/dev/video", "") or "0")
+    except Exception:
+        idx = 0
+    py = (
+        "import cv2,os,json,base64,sys\n"
+        "out=%r; idx=%d; vw=%d; vh=%d; lim=%d\n"
+        "cap=cv2.VideoCapture(idx)\n"
+        "if not cap.isOpened():\n"
+        "  print(json.dumps({'ok':False,'message':'opencv_open_fail'})); sys.exit(0)\n"
+        "cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))\n"
+        "cap.set(cv2.CAP_PROP_FRAME_WIDTH, vw)\n"
+        "cap.set(cv2.CAP_PROP_FRAME_HEIGHT, vh)\n"
+        "frame=None\n"
+        "for _ in range(12):\n"
+        "  ok,fr=cap.read()\n"
+        "  if ok and fr is not None: frame=fr\n"
+        "cap.release()\n"
+        "if frame is None:\n"
+        "  print(json.dumps({'ok':False,'message':'opencv_read_fail'})); sys.exit(0)\n"
+        "cv2.imwrite(out,frame,[int(cv2.IMWRITE_JPEG_QUALITY),90])\n"
+        "d=open(out,'rb').read(); o={'ok':True,'path':out,'jpegBytes':len(d),'source':'opencv_mjpeg'}\n"
+        "if 0<len(d)<=lim: o['jpegBase64']=base64.b64encode(d).decode('ascii')\n"
+        "else: o['jpegSkip']='too_large:%%d'%%len(d)\n"
+        "print(json.dumps(o,ensure_ascii=False))\n"
+    ) % (out_path, idx, vw, vh, _STILL_JPEG_B64_MAX)
+    remote = "python3 -c %s" % _shell_quote(py)
+    user = (os.environ.get("XDZS_OAK_SSH_USER") or "jetson").strip()
+    password = os.environ.get("XDZS_OAK_SSH_PASS") or "jetson"
+    last_err = "no_host"
+    for host in _oak_ssh_hosts():
+        try:
+            if _which("sshpass"):
+                cmd = [
+                    "sshpass", "-p", password, "ssh",
+                    "-o", "StrictHostKeyChecking=no",
+                    "-o", "UserKnownHostsFile=/dev/null",
+                    "-o", "LogLevel=ERROR",
+                    "-o", "ConnectTimeout=6",
+                    "%s@%s" % (user, host), remote,
+                ]
+            elif _which("ssh"):
+                cmd = [
+                    "ssh", "-o", "StrictHostKeyChecking=no",
+                    "-o", "BatchMode=yes",
+                    "-o", "LogLevel=ERROR",
+                    "-o", "ConnectTimeout=6",
+                    "%s@%s" % (user, host), remote,
+                ]
+            else:
+                return False, "ssh_not_found"
+            out = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, timeout=45, universal_newlines=True)
+            text = (out or "").strip()
+            lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+            body = lines[-1] if lines else ""
+            if '"ok":true' in body.replace(" ", ""):
+                return True, body
+            last_err = body or text or "empty"
+        except Exception as e:
+            last_err = "%s:%s" % (host, e)
+            continue
+    return False, "usb_opencv_failed:%s" % last_err
+
+
+def _usb_host_still(device, out_path, width=1280, height=720):
+    """UVC 静帧：优先容器 ffmpeg(v4l2)；失败再宿主机 OpenCV。"""
+    _ = height
+    ok, msg = _usb_container_ffmpeg_still(device, out_path, width=width)
+    if ok:
+        return ok, msg
+    return _usb_host_opencv_still(device, out_path, width=width)
+
+
+
+def _cameras_yaml_path():
+    """机载 cameras.yaml 权威路径（与 discover 一致）。"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for p in (
+        os.path.join(here, "cameras.yaml"),
+        "/home/ws/mqtt_agent/cameras.yaml",
+        "/home/jetson/robot/mqtt_agent/cameras.yaml",
+    ):
+        if os.path.isfile(p):
+            return p
+    return os.path.join(here, "cameras.yaml")
+
+
+def set_camera_gimbal_link(payload, sim=False):
+    """把指定相机标为关联云台（其余路清 false）；写 cameras.yaml。"""
+    camera_id = str((payload or {}).get("cameraId") or "").strip()
+    linked = (payload or {}).get("linked")
+    if linked is None:
+        linked = (payload or {}).get("gimbal")
+    want = linked in (True, 1, "1", "true", "True", "yes", "on")
+    if not camera_id:
+        return False, "cameraId_required"
+    if sim:
+        return True, "sim_setCameraGimbalLink:%s:%s" % (camera_id, want)
+    path = _cameras_yaml_path()
+    try:
+        import yaml  # type: ignore
+    except Exception:
+        return False, "pyyaml_missing"
+    cfg = {}
+    if os.path.isfile(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                cfg = yaml.safe_load(f) or {}
+        except Exception as e:
+            return False, "yaml_load_failed:%s" % e
+    cams = cfg.get("cameras") if isinstance(cfg, dict) else None
+    if not isinstance(cams, list) or not cams:
+        return False, "cameras_yaml_empty"
+    found = False
+    for raw in cams:
+        if not isinstance(raw, dict):
+            continue
+        caps = raw.get("capabilities") if isinstance(raw.get("capabilities"), dict) else {}
+        if not isinstance(caps, dict):
+            caps = {}
+            raw["capabilities"] = caps
+        cid = str(raw.get("id") or "").strip()
+        if cid == camera_id:
+            caps["gimbal"] = bool(want)
+            found = True
+        elif want:
+            # 同一时刻只允许一路关联云台，避免双绑
+            caps["gimbal"] = False
+    if not found:
+        return False, "camera_not_in_yaml:%s" % camera_id
+    targets = [path]
+    # 同步宿主机挂载副本，避免只改容器内临时层
+    for alt in (
+        "/home/jetson/robot/mqtt_agent/cameras.yaml",
+        "/home/ws/mqtt_agent/cameras.yaml",
+    ):
+        if alt not in targets and os.path.isdir(os.path.dirname(alt)):
+            targets.append(alt)
+    wrote = []
+    for tp in targets:
+        try:
+            with open(tp, "w", encoding="utf-8") as f:
+                yaml.safe_dump(cfg, f, allow_unicode=True, default_flow_style=False, sort_keys=False)
+            wrote.append(tp)
+        except Exception as e:
+            if tp == path:
+                return False, "yaml_write_failed:%s" % e
+    return True, "gimbal_link:%s=%s;wrote=%s" % (camera_id, want, ",".join(wrote))
 
 
 def capture_still(payload, sim=False):
-    """静帧：OAK depthai still 或海康 MVS snap；与直播互斥。
+    """静帧：海康 MVS / OAK depthai / UVC ffmpeg；与直播互斥。
 
-    成功返回 path=宿主机 jpg。
+    成功优先回 JSON（含 jpegBase64）：容器调试台 /tmp 与宿主机隔离。
+    payload.mode=depth → OAK 立体视差伪彩（任意 oak_* 均可触发）。
     """
     camera_id = str((payload or {}).get("cameraId") or "oak_rgb").strip() or "oak_rgb"
-    out_path = str((payload or {}).get("outPath") or "/tmp/oak_still/oak_hd.jpg").strip()
+    mode = str((payload or {}).get("mode") or "").strip().lower()
+    want_depth = mode in ("depth", "disparity", "stereo") or (
+        (payload or {}).get("depth") in (True, 1, "1", "true", "True")
+    )
+    out_default = "/tmp/oak_depth.jpg" if want_depth else "/tmp/hik_web.jpg"
+    out_path = _still_out_path(payload, out_default)
+    source_type = str((payload or {}).get("sourceType") or "").strip().lower()
     mono = camera_id == "oak_mono" or str((payload or {}).get("mono") or "").lower() in (
         "1",
         "true",
@@ -1281,9 +1857,25 @@ def capture_still(payload, sim=False):
     )
     if sim:
         return True, "sim_captureStill:%s:%s" % (camera_id, out_path)
-    is_hik = camera_id.startswith("hik") or str((payload or {}).get("sourceType") or "") == "hikrobot"
+    is_hik = camera_id.startswith("hik") or source_type == "hikrobot"
+    is_usb = (
+        source_type in ("v4l2", "usb", "uvc")
+        or camera_id.startswith("usb_")
+        or bool(str((payload or {}).get("device") or "").startswith("/dev/video"))
+    )
+    is_oak = (
+        source_type == "oak"
+        or camera_id.startswith("oak")
+        or (not is_hik and not is_usb)
+    )
+    if want_depth:
+        # 深度伪彩仅 OAK 立体；强制走 oak still --depth
+        if not (is_oak or camera_id.startswith("oak") or source_type == "oak"):
+            return False, "depth_only_oak"
+        is_hik = False
+        is_usb = False
+        is_oak = True
     if is_hik:
-        out_path = str((payload or {}).get("outPath") or "/tmp/hik_web.jpg").strip()
         stop_push(None, sim=False)
         args = ["--out", out_path]
         # grabMaxW / maxW：静帧目标宽（默认机载 HIK_JPEG_MAX_W 或 960）
@@ -1309,28 +1901,49 @@ def capture_still(payload, sim=False):
         ok, msg = _hik_host_ctl("still", args)
         if not ok:
             return False, msg or "hik_still_failed"
-        body = (msg or "").strip()
+        return _still_msg_with_jpeg(out_path, msg)
+    if is_usb and not is_oak:
+        stop_push(camera_id, sim=False)
+        device = _resolve_v4l2_device(camera_id, payload)
+        if not device:
+            return False, "usb_device_missing:%s" % camera_id
+        w = (payload or {}).get("width") or (payload or {}).get("maxW") or 1280
+        h = (payload or {}).get("height") or 720
         try:
-            line = [ln for ln in body.splitlines() if ln.strip()][-1]
-            import json as _json
-
-            obj = _json.loads(line)
-            if isinstance(obj, dict) and obj.get("jpegBase64"):
-                return True, line
-            path = (obj.get("path") if isinstance(obj, dict) else None) or out_path
-            return True, "path=%s;%s" % (path, line[:120])
-        except Exception:
-            return True, "path=%s;%s" % (out_path, body[:160])
+            w = int(w)
+        except (TypeError, ValueError):
+            w = 1280
+        try:
+            h = int(h)
+        except (TypeError, ValueError):
+            h = 720
+        # maxW 仅宽时保持 16:9 近似
+        if (payload or {}).get("maxW") and not (payload or {}).get("height"):
+            try:
+                mw = int((payload or {}).get("maxW"))
+                if mw > 0:
+                    w = mw
+                    h = max(1, int(round(mw * 9 / 16.0)))
+            except (TypeError, ValueError):
+                pass
+        ok, msg = _usb_host_still(device, out_path, width=w, height=h)
+        if not ok:
+            return False, msg or "usb_still_failed"
+        return _still_msg_with_jpeg(out_path, msg)
     # OAK：仍摄前停直播，避免 DEVICE_ALREADY_IN_USE
+    if want_depth and not (is_oak or camera_id.startswith("oak")):
+        return False, "depth_only_oak"
     _oak_host_ctl("stop")
     stop_push(None, sim=False)
-    args = ["--out", out_path]
-    if mono:
+    args = ["--out", out_path, "--camera-id", camera_id]
+    if want_depth:
+        args.append("--depth")
+    elif mono:
         args.append("--mono")
     ok, msg = _oak_host_ctl("still", args)
-    if ok:
-        return True, "path=%s;%s" % (out_path, msg)
-    return False, msg or "oak_still_failed"
+    if not ok:
+        return False, msg or ("oak_depth_failed" if want_depth else "oak_still_failed")
+    return _still_msg_with_jpeg(out_path, msg)
 
 
 def active_camera_id():

@@ -1,0 +1,16 @@
+<package format="3">
+  <name>robot_slam</name>
+  <version>0.1.0</version>
+  <description>Passive RGB-D and scan mapping using the existing robot odometry</description>
+  <maintainer email="robot@example.invalid">Robot maintainers</maintainer>
+  <license>UNLICENSED</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>oak_camera</exec_depend>
+  <exec_depend>rtabmap_sync</exec_depend>
+  <exec_depend>rtabmap_slam</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

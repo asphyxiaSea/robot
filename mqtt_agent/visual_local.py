@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
-"""机载 3D 车模缓存（cmd/stack）：只收 URL，本机 HTTP 拉取落盘。
+"""机载 3D 车模缓存（cmd/stack）：URL 拉取或本机字节落盘。
 
-用途：平台调试台上传 GLB → MinIO → MQTT pushVisualModel → 本机 models/{id}.glb；
-  作为可选项供后续布局/预览选用（setActiveVisualModel）。
+用途：
+  - 平台调试台：上传 GLB → MinIO → MQTT pushVisualModel → 本机 models/{id}.glb
+  - 机载调试台：multipart 直写 register_from_bytes（不经 MinIO）
+  - 选用：setActiveVisualModel；空 id = 程序化默认
 禁止：非白名单动作；modelId 路径穿越；整包 MQTT 灌二进制。
 """
 from __future__ import print_function
@@ -10,6 +12,7 @@ from __future__ import print_function
 import json
 import os
 import re
+import time
 
 try:
     import urllib.request as urllib_request
@@ -197,6 +200,7 @@ def snapshot():
                     row["bytes"] = os.path.getsize(path)
                 except Exception:
                     pass
+                row["fileUrl"] = "/api/visual/models/%s/file" % mid
             models.append(row)
     # 也扫目录里未知文件
     _ensure_dir()
@@ -217,6 +221,7 @@ def snapshot():
                     "exists": True,
                     "bytes": os.path.getsize(p) if os.path.isfile(p) else 0,
                     "orphan": True,
+                    "fileUrl": "/api/visual/models/%s/file" % mid,
                 }
             )
     except Exception:
@@ -226,6 +231,88 @@ def snapshot():
         "modelsDir": MODELS_DIR,
         "models": models,
     }
+
+
+def _stem_to_id(file_name, preferred=None):
+    """从文件名生成安全 modelId；冲突时追加时间戳后缀。"""
+    if preferred:
+        mid = _safe_id(preferred)
+        if mid:
+            return mid
+    stem = os.path.splitext(str(file_name or "model").strip())[0]
+    stem = re.sub(r"[^A-Za-z0-9._\-]+", "_", stem).strip("._-")
+    if not stem:
+        stem = "m%d" % int(time.time())
+    stem = stem[:48]
+    mid = _safe_id(stem)
+    if not mid:
+        mid = "m%d" % int(time.time())
+    path = _path_for(mid)
+    if os.path.isfile(path):
+        alt = _safe_id("%s_%d" % (mid[:40], int(time.time()) % 100000))
+        mid = alt or ("m%d" % int(time.time()))
+    return mid
+
+
+def register_from_bytes(file_name, data, model_id=None, activate=False, name=None):
+    """本机字节落盘并登记（机载调试台上传；不经 URL/MinIO）。
+
+    :return: (ok, msg_json_or_error)
+    """
+    if not data:
+        return False, "empty data"
+    if len(data) > 80 * 1024 * 1024:
+        return False, "file too large (max 80MB)"
+    file_name = str(file_name or "model.glb").strip() or "model.glb"
+    base = os.path.basename(file_name.replace("\\", "/"))
+    if ".." in base or not base:
+        return False, "bad fileName"
+    ext = _ext_from_name(base, "")
+    if ext not in (".glb", ".gltf"):
+        return False, "only .glb / .gltf"
+    mid = _stem_to_id(base, preferred=model_id)
+    dest = _path_for(mid, ext)
+    _ensure_dir()
+    tmp = dest + ".part"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.rename(tmp, dest)
+    disp = str(name or base).strip() or base
+    state = _load_state()
+    models = state.get("models")
+    if not isinstance(models, dict):
+        models = {}
+    models[mid] = {
+        "name": disp,
+        "fileName": base if base.lower().endswith(ext) else (mid + ext),
+        "path": dest,
+        "bytes": len(data),
+        "source": "local_upload",
+    }
+    state["models"] = models
+    if activate:
+        state["activeId"] = mid
+    _save_state(state)
+    body = {
+        "modelId": mid,
+        "path": dest,
+        "bytes": len(data),
+        "fileName": models[mid]["fileName"],
+        "activeId": str(state.get("activeId") or ""),
+        "fileUrl": "/api/visual/models/%s/file" % mid,
+    }
+    return True, json.dumps(body, ensure_ascii=False)
+
+
+def resolve_model_file(model_id):
+    """返回机载 glb/gltf 绝对路径；不存在则 None。"""
+    mid = _safe_id(model_id)
+    if not mid:
+        return None
+    path = _path_for(mid)
+    if path and os.path.isfile(path):
+        return path
+    return None
 
 
 def push_visual_model(payload, sim=False):
@@ -241,6 +328,7 @@ def push_visual_model(payload, sim=False):
     file_name = str(payload.get("fileName") or name).strip()
     ext = _ext_from_name(file_name, url)
     dest = _path_for(model_id, ext)
+    activate = bool(payload.get("activate"))
     if sim:
         _ensure_dir()
         with open(dest, "wb") as f:
@@ -261,12 +349,16 @@ def push_visual_model(payload, sim=False):
         "bytes": nbytes,
     }
     state["models"] = models
+    if activate:
+        state["activeId"] = model_id
     _save_state(state)
     body = {
         "modelId": model_id,
         "path": dest,
         "bytes": nbytes,
         "fileName": models[model_id]["fileName"],
+        "activeId": str(state.get("activeId") or ""),
+        "fileUrl": "/api/visual/models/%s/file" % model_id,
     }
     return True, json.dumps(body, ensure_ascii=False)
 

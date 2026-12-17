@@ -1,0 +1,16 @@
+<package format="3">
+  <name>oak_camera</name>
+  <version>0.1.0</version>
+  <description>OAK-D Lite camera and independent RGB-D mapping</description>
+  <maintainer email="robot@example.invalid">Robot maintainers</maintainer>
+  <license>UNLICENSED</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>depthai_ros_driver</exec_depend>
+  <exec_depend>image_proc</exec_depend>
+  <exec_depend>rtabmap_odom</exec_depend>
+  <exec_depend>rtabmap_slam</exec_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

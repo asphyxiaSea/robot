@@ -3,6 +3,25 @@
 # 彩色/黑白共用一块 DepthAI，同时只能开一路。
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
+# 宿主机系统 python 常无 depthai；优先本目录/.venv（115 已装）、oak_python.env、depth_ws/asr_ws
+if [[ -z "${XDZS_OAK_PYTHON:-}" && -f "${DIR}/oak_python.env" ]]; then
+  # shellcheck disable=SC1090
+  source "${DIR}/oak_python.env" || true
+fi
+if [[ -z "${XDZS_OAK_PYTHON:-}" ]]; then
+  for _p in \
+    "${DIR}/.venv/bin/python" \
+    /home/jetson/xdzs_oak_stream/.venv/bin/python \
+    /home/jetson/robot/depth_ws/.venv/bin/python \
+    /home/jetson/robot/asr_ws/.venv/bin/python \
+    /usr/bin/python3; do
+    if [[ -x "$_p" ]] && "$_p" -c "import depthai" >/dev/null 2>&1; then
+      XDZS_OAK_PYTHON="$_p"
+      break
+    fi
+  done
+fi
+XDZS_OAK_PYTHON="${XDZS_OAK_PYTHON:-python3}"
 PY="${DIR}/oak_stream_local.py"
 LOG=/tmp/xdzs_oak_stream_ctl.log
 PID_DIR=/tmp/xdzs_oak_stream
@@ -36,7 +55,7 @@ case "$cmd" in
     "$0" stop >/dev/null 2>&1 || true
     SAFE="$(echo "$CAM" | tr -c 'A-Za-z0-9_-' '_')"
     : >"$LOG"
-    nohup python3 -u "$PY" start --camera-id "$CAM" --rtmp-url "$RTMP" --width "$W" --height "$H" --fps "$FPS" \
+    nohup "$XDZS_OAK_PYTHON" -u "$PY" start --camera-id "$CAM" --rtmp-url "$RTMP" --width "$W" --height "$H" --fps "$FPS" \
       >>"$LOG" 2>&1 &
     echo $! >"${PID_DIR}/${SAFE}.ctl.pid"
     # 等到 opened 或进程退出（约 15s）
@@ -68,7 +87,7 @@ case "$cmd" in
         *) shift ;;
       esac
     done
-    python3 -u "$PY" stop ${CAM:+--camera-id "$CAM"} || true
+    "$XDZS_OAK_PYTHON" -u "$PY" stop ${CAM:+--camera-id "$CAM"} || true
     if [[ -n "$CAM" ]]; then
       SAFE="$(echo "$CAM" | tr -c 'A-Za-z0-9_-' '_')"
       if [[ -f "${PID_DIR}/${SAFE}.ctl.pid" ]]; then
@@ -85,13 +104,15 @@ case "$cmd" in
     echo '{"ok":true,"message":"stopped"}'
     ;;
   still)
-    # 高清静帧：与直播互斥，先停推流再拍
+    # 高清静帧 / 深度伪彩：与直播互斥，先停推流再拍
     OUT="/tmp/oak_still/oak_hd.jpg"
     MONO=""
+    DEPTH=""
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --out) OUT="$2"; shift 2 ;;
         --mono) MONO="--mono"; shift ;;
+        --depth) DEPTH="--depth"; shift ;;
         --camera-id)
           if [[ "$2" == "oak_mono" ]]; then MONO="--mono"; fi
           shift 2
@@ -106,11 +127,11 @@ case "$cmd" in
       exit 1
     fi
     mkdir -p "$(dirname "$OUT")"
-    python3 -u "$STILL_PY" --out "$OUT" $MONO
+    "$XDZS_OAK_PYTHON" -u "$STILL_PY" --out "$OUT" $MONO $DEPTH
     ;;
   status)
-    ST="$(python3 -u "$PY" status 2>/dev/null || echo '{}')"
-    python3 -c "import json,sys; d=json.loads(sys.argv[1] or '{}'); d['ok']=True; print(json.dumps(d,ensure_ascii=False))" "$ST"
+    ST="$("$XDZS_OAK_PYTHON" -u "$PY" status 2>/dev/null || echo '{}')"
+    "$XDZS_OAK_PYTHON" -c "import json,sys; d=json.loads(sys.argv[1] or '{}'); d['ok']=True; print(json.dumps(d,ensure_ascii=False))" "$ST"
     ;;
   *)
     echo '{"ok":false,"message":"usage: start|stop|status|still"}'

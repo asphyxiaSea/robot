@@ -369,6 +369,30 @@ def build_health(ctx=None):
         }
         health["ultrasonicPresent"] = False
         health["ultrasonicProximity"] = False
+    # 升降台/桅杆：能力位 + 高度状态（无实驱时 visualOnly）
+    try:
+        from lift_local import snapshot_for_health as lift_health
+
+        health["lift"] = lift_health()
+    except Exception as e:
+        health["lift"] = {
+            "present": False,
+            "visualOnly": True,
+            "caps": {},
+            "error": str(e)[:80],
+        }
+    # 云台期望态（与 lift 同契约）
+    try:
+        from gimbal_local import snapshot_for_health as gimbal_health
+
+        health["gimbal"] = gimbal_health()
+    except Exception as e:
+        health["gimbal"] = {
+            "present": False,
+            "visualOnly": True,
+            "caps": {},
+            "error": str(e)[:80],
+        }
     # 真 IMU：仅近期有 /imu/ig2/data 帧才 present；无设备前端禁用地平仪
     last_imu_mono = float(ctx.get("last_imu_mono") or 0.0)
     imu_fresh_s = float(ctx.get("imu_fresh_s") or 3.0)
@@ -386,4 +410,122 @@ def build_health(ctx=None):
         health["imu"]["roll"] = last_imu.get("roll")
         health["imu"]["pitch"] = last_imu.get("pitch")
         health["imu"]["yaw"] = last_imu.get("yaw")
+    # 外设软探测：喇叭/TTS、灯光、相机摘要（只读；失败不抛）
+    health["tts"] = _probe_tts_soft()
+    try:
+        from led_local import get_led_state
+
+        health["led"] = get_led_state()
+    except Exception:
+        health["led"] = {
+            "present": None,
+            "probeable": False,
+            "note": "cmd/led 仅下行发布 /ugv/led_ctrl，无回读话题",
+        }
+    health["cameras"] = _probe_cameras_soft()
     return health
+
+
+_tts_probe_cache = {"at": 0.0, "data": None}
+_cam_probe_cache = {"at": 0.0, "data": None}
+
+
+def _probe_tts_soft():
+    """软探宿主机 TTS :8020；缓存约 8s，避免 health 轮询拖慢。
+
+    能识别：TTS HTTP 服务是否在线、健康响应里的 audioHint（若有）。
+    不能识别：喇叭硬件是否真正接好（需试听确认）。
+    """
+    now = time.time()
+    cached = _tts_probe_cache.get("data")
+    if cached is not None and (now - float(_tts_probe_cache.get("at") or 0)) < 8.0:
+        return dict(cached)
+    out = {
+        "probed": True,
+        "serviceOk": False,
+        "audioOk": None,
+        "audioHint": "",
+        "engine": "",
+        "host": "",
+        "error": "",
+    }
+    preferred = (os.environ.get("XDZS_TTS_HOST") or "").strip()
+    hosts = []
+    for h in (preferred, "127.0.0.1", "172.17.0.1"):
+        if h and h not in hosts:
+            hosts.append(h)
+    try:
+        import json as _json
+        import urllib.request
+
+        for host in hosts:
+            try:
+                url = "http://%s:8020/healthz" % host
+                with urllib.request.urlopen(url, timeout=0.6) as resp:
+                    raw = resp.read(512) or b"{}"
+                data = _json.loads(raw.decode("utf-8", "replace") or "{}")
+                if isinstance(data, dict) and (
+                    data.get("status") == "ok" or data.get("ready") is True
+                ):
+                    out["serviceOk"] = True
+                    out["host"] = host
+                    out["engine"] = str(data.get("engine") or "")[:40]
+                    hint = str(data.get("audioHint") or data.get("sinkHint") or "")[:80]
+                    out["audioHint"] = hint
+                    if data.get("audioOk") is not None:
+                        out["audioOk"] = bool(data.get("audioOk"))
+                    elif "dummy" in hint.lower():
+                        out["audioOk"] = False
+                    break
+            except Exception as e:
+                out["error"] = str(e)[:80]
+                continue
+    except Exception as e:
+        out["error"] = str(e)[:80]
+    _tts_probe_cache["at"] = now
+    _tts_probe_cache["data"] = dict(out)
+    return out
+
+
+def _probe_cameras_soft():
+    """软读相机目录摘要（不启流）；失败返回空摘要。"""
+    now = time.time()
+    cached = _cam_probe_cache.get("data")
+    if cached is not None and (now - float(_cam_probe_cache.get("at") or 0)) < 8.0:
+        return dict(cached)
+    out = {
+        "count": 0,
+        "availableCount": 0,
+        "gimbalCamCount": 0,
+        "chassisCamCount": 0,
+        "hikPresent": False,
+        "oakPresent": False,
+        "error": "",
+    }
+    try:
+        from stream_local import discover_cameras
+
+        cat = discover_cameras() or {}
+        cams = cat.get("cameras") or []
+        out["count"] = len(cams)
+        out["hikPresent"] = bool(cat.get("hikPresent"))
+        out["oakPresent"] = bool(cat.get("oakPresent"))
+        avail = 0
+        gim = 0  # 关联云台的路数（用途绑定，非机型）
+        for c in cams:
+            if not isinstance(c, dict):
+                continue
+            if c.get("available") is not False:
+                avail += 1
+            caps = c.get("capabilities") or {}
+            if caps.get("gimbal"):
+                gim += 1
+        out["availableCount"] = avail
+        out["gimbalCamCount"] = gim
+        # 兼容旧字段：未关联云台的路数
+        out["chassisCamCount"] = max(0, len(cams) - gim)
+    except Exception as e:
+        out["error"] = str(e)[:80]
+    _cam_probe_cache["at"] = now
+    _cam_probe_cache["data"] = dict(out)
+    return out

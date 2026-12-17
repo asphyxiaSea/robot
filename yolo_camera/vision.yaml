@@ -1,0 +1,17 @@
+/oak:
+  ros__parameters:
+    camera:
+      i_enable_imu: false
+      i_enable_ir: false
+      i_nn_type: none
+    stereo:
+      i_subpixel: true
+    rgb:
+      i_set_isp_scale: true
+      i_isp_num: 1
+      i_isp_den: 3
+      i_fps: 5.0
+    left:
+      i_fps: 5.0
+    right:
+      i_fps: 5.0

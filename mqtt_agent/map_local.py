@@ -472,11 +472,21 @@ def list_maps(payload=None, sim=False):
 
 
 def delete_map(payload, sim=False):
-    """删除 map_list/{dir}。"""
+    """删除 map_list/{dir}。
+
+    payload 兼容字段：dir / mapDir / name（取其一）。
+    """
     payload = payload or {}
-    dir_name = _safe_dir(payload.get("dir"))
+    raw = (
+        payload.get("dir")
+        or payload.get("mapDir")
+        or payload.get("map_dir")
+        or payload.get("name")
+        or ""
+    )
+    dir_name = _safe_dir(raw)
     if not dir_name:
-        return False, "dir required/invalid"
+        return False, "dir required/invalid（需合法目录名，如 20261216_112243）"
     map_dir = os.path.join(MAP_LIST_BASE, dir_name)
     if sim:
         return True, "sim deleteMap dir=" + dir_name
@@ -486,7 +496,7 @@ def delete_map(payload, sim=False):
         shutil.rmtree(map_dir)
         return True, "机载地图已删除"
     except Exception as e:
-        return False, "删除机载地图失败"
+        return False, "删除机载地图失败: " + str(e)[:160]
 
 
 def pull_map(payload, sim=False):
