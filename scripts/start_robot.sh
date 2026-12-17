@@ -49,6 +49,7 @@ echo "RViz: $RVIZ"
 
 docker exec -it \
     -e DISPLAY="$DISPLAY" \
+    -e ROBOT_OVERLAY="${ROBOT_OVERLAY:-1}" \
     -e RVIZ="$RVIZ" \
     "$CONTAINER" bash -c '
         export XAUTHORITY=/root/.Xauthority
@@ -56,10 +57,15 @@ docker exec -it \
         export LIBGL_ALWAYS_SOFTWARE=1
         export ROS_DOMAIN_ID=20
 
+        if [[ "$ROBOT_OVERLAY" == 1 ]]; then
+            source /home/ws/scripts/overlay.bash || exit 1
+            exec ros2 launch robot_bringup robot_bringup.launch.py rviz:="$RVIZ"
+        fi
+
         source /opt/ros/humble/setup.bash
-        source /home/ws/ugv_ws/install/setup.bash
-        source /home/ws/lidar_ws/install/setup.bash
-        source /home/ws/imu_ws/install/setup.bash
+        source /home/ws/third_party/waveshare/ugv/install/setup.bash
+        source /home/ws/third_party/lidar/install/setup.bash
+        source /home/ws/third_party/imu/install/setup.bash
 
         exec ros2 launch \
             /home/ws/robot_ws/robot_bringup.launch.py \

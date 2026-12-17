@@ -1,0 +1,23 @@
+[Unit]
+Description=XDZS onboard sensor_hub (serial ports + E09 HTTP API)
+Documentation=file:///home/jetson/robot/services/sensor_hub/README.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# 默认 root：保证能 chmod / 开 ttyACM0（jetson 常不在 dialout）
+Environment=SENSOR_HUB_DIR=@@SENSOR_HUB_DIR@@
+Environment=SENSOR_HUB_BIND=@@SENSOR_HUB_BIND@@
+Environment=SENSOR_HUB_PORT=@@SENSOR_HUB_PORT@@
+Environment=E09_PORT=@@E09_PORT@@
+Environment=E09_BAUD=@@E09_BAUD@@
+ExecStartPre=/bin/bash -c 'chmod 666 /dev/ttyACM0 2>/dev/null || true'
+ExecStart=/usr/local/bin/xdzs-sensor-hub-run.sh
+Restart=always
+RestartSec=3
+KillMode=mixed
+
+[Install]
+WantedBy=multi-user.target

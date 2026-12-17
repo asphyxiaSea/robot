@@ -1,0 +1,22 @@
+<package format="3">
+  <name>robot_bringup</name>
+  <version>0.1.0</version>
+  <description>Jetson robot launch files</description>
+  <maintainer email="jetson@localhost.local">Jetson</maintainer>
+  <license>TODO</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>ugv_description</exec_depend>
+  <exec_depend>ugv_bringup</exec_depend>
+  <exec_depend>ugv_base_node</exec_depend>
+  <exec_depend>imu_filter_madgwick</exec_depend>
+  <exec_depend>robot_state_publisher</exec_depend>
+  <exec_depend>lpms_ig1</exec_depend>
+  <exec_depend>ydlidar_ros2_driver</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>rf2o_laser_odometry</exec_depend>
+  <exec_depend>rviz2</exec_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

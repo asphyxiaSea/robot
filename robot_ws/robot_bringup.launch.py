@@ -18,19 +18,19 @@ def generate_launch_description():
 
     chassis = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
-            '/home/ws/chassis_ws/waveshare_chassis.launch.py'
+            '/home/ws/robot_ws/src/robot_bringup/launch/waveshare_chassis.launch.py'
         )
     )
 
     imu = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
-            '/home/ws/imu_ws/ig2.launch.py'
+            '/home/ws/third_party/imu/ig2.launch.py'
         )
     )
 
     lidar = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
-            '/home/ws/lidar_ws/lidar_slam.launch.py'
+            '/home/ws/third_party/lidar/lidar_slam.launch.py'
         ),
         launch_arguments={
             'rviz': LaunchConfiguration('rviz')

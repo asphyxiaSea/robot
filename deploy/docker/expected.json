@@ -1,0 +1,9 @@
+{
+  "container": "robot_ros_humble",
+  "image": "robot_ros:humble",
+  "runtime": "runc",
+  "network": "host",
+  "restart": "unless-stopped",
+  "privileged": true,
+  "binds": {"/home/ws": "/home/jetson/robot", "/dev": "/dev"}
+}

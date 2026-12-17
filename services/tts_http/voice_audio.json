@@ -1,0 +1,21 @@
+{
+  "captureSource": "camera",
+  "digitalGain": 2.5,
+  "micCapturePct": 100,
+  "ttsVolume": 1.5,
+  "ttsSpeaker": 6,
+  "liveAsrEnabled": false,
+  "voiceControlEnabled": true,
+  "wakeWord": "小智",
+  "wakeAliases": [
+    "你好小智",
+    "嘿小智"
+  ],
+  "wakeSessionSec": 8,
+  "micDenoiseEnabled": true,
+  "micDenoiseStrength": "medium",
+  "intentBackend": "hybrid",
+  "ollamaModel": "qwen3:4b",
+  "ollamaUrl": "http://127.0.0.1:11434",
+  "ollamaTimeoutSec": 2.0
+}

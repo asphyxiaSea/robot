@@ -16,7 +16,7 @@ echo
 echo "========== ROS2 系统 =========="
 
 if docker exec "$CONTAINER" pgrep -f \
-    '[r]os2 launch /home/ws/robot_ws/robot_bringup.launch.py' >/dev/null; then
+    '^([^ ]*/)?(python3([.][0-9]+)? +([^ ]*/)?)?ros2 +launch +(/home/ws/robot_ws/|robot_bringup +)robot_bringup[.]launch[.]py( |$)' >/dev/null; then
     echo "机器人总启动程序运行中"
 else
     echo "机器人总启动程序未运行"

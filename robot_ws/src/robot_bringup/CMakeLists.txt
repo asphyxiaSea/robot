@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.8)
+project(robot_bringup)
+find_package(ament_cmake REQUIRED)
+# Relative source symlinks would break when copied to the install tree.
+file(GLOB launch_files CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/launch/*.launch.py")
+list(APPEND launch_files "${CMAKE_CURRENT_SOURCE_DIR}/launch/slam_params.yaml")
+foreach(entry IN LISTS launch_files)
+  get_filename_component(real_entry "${entry}" REALPATH)
+  install(FILES "${real_entry}" DESTINATION share/${PROJECT_NAME}/launch)
+endforeach()
+ament_package()

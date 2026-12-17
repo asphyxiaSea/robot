@@ -1,0 +1,29 @@
+[Unit]
+Description=XDZS Onboard Debug Console (HTTP debug web, inside ROS container)
+Documentation=file:///home/ws/services/debug_console/README.md
+# 禁止 After=ros2-container：会与 multi-user/oneshot 形成 ordering cycle（同 mqtt-agent 单元）
+After=docker.service network-online.target
+Wants=docker.service network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# 部署脚本会按 ROBOT_DOCKER_NAME 覆写；仓库默认对齐原型机
+Environment=CONTAINER=@@CONTAINER@@
+# 原型机设备表 SN；勿默认 1
+Environment=ROBOT_SN=@@ROBOT_SN@@
+Environment=DEBUG_CONSOLE_PORT=@@DEBUG_CONSOLE_PORT@@
+Environment=DEBUG_CONSOLE_HOST=@@DEBUG_CONSOLE_HOST@@
+# 穿透/0.0.0.0 部署务必设置 Token（留空仅限内网）
+@@comment@@
+# 容器内 mqtt_agent（= 宿主机 /home/jetson/robot/services/mqtt_agent 挂载）
+Environment=MQTT_AGENT_DIR=@@MQTT_AGENT_DIR@@
+ExecStartPre=/bin/bash -c 'for i in $(seq 1 180); do docker inspect -f "{{.State.Running}}" "$CONTAINER" 2>/dev/null | grep -qx true && exit 0; sleep 2; done; echo "[xdzs-debug-console] container not running yet"; exit 1'
+ExecStart=/usr/local/bin/xdzs-debug-console-run.sh
+Restart=always
+RestartSec=5
+TimeoutStartSec=420
+KillMode=mixed
+
+[Install]
+WantedBy=multi-user.target

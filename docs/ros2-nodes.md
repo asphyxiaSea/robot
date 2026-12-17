@@ -28,8 +28,8 @@
 
 | 模型 | 预期位置 |
 | --- | --- |
-| SenseVoice INT8 | `asr_ws/models/sensevoice/`，至少包含 `model.int8.onnx` 和 `tokens.txt` |
-| AISHELL3 中文语音合成 | `tts_ws/models/vits-icefall-zh-aishell3/`，保留解压后的 ONNX、词典、tokens 和发音规则 |
+| SenseVoice INT8 | `data/models/asr/sensevoice/`，至少包含 `model.int8.onnx` 和 `tokens.txt` |
+| AISHELL3 中文语音合成 | `data/models/tts/vits-icefall-zh-aishell3/`，保留解压后的 ONNX、词典、tokens 和发音规则 |
 
 从 Jetson 进入容器。以下依赖安装和构建在首次使用时执行，修改代码后重新构建对应工作区。
 
@@ -39,15 +39,13 @@ source /opt/ros/humble/setup.bash
 
 python3 -m venv --without-pip --system-site-packages /opt/asr-venv
 python3 -m pip install --target /opt/asr-venv/lib/python3.10/site-packages \
-  -r /home/ws/asr_ws/requirements.txt -r /home/ws/tts_ws/requirements.txt
+  -r /home/ws/modules/asr/requirements.txt -r /home/ws/modules/tts/requirements.txt
 
-python3 -m venv --without-pip --system-site-packages /home/ws/voice_control_ws/.venv
-python3 -m pip install --target /home/ws/voice_control_ws/.venv/lib/python3.10/site-packages \
-  -r /home/ws/voice_control_ws/requirements.txt
+python3 -m venv --without-pip --system-site-packages /home/ws/venvs/voice_control
+python3 -m pip install --target /home/ws/venvs/voice_control/lib/python3.10/site-packages \
+  -r /home/ws/modules/voice_control/requirements.txt
 
-for ws in asr_ws tts_ws voice_control_ws; do
-  (cd "/home/ws/$ws" && colcon build) || break
-done
+bash /home/ws/scripts/build_overlay.sh
 ```
 
 ### 启动节点
@@ -63,7 +61,7 @@ export ROS_DOMAIN_ID=20
 ASR 终端执行以下命令。看到 `SenseVoice ready` 后可发送音频。
 
 ```bash
-source /home/ws/asr_ws/install/setup.bash
+source /home/ws/scripts/overlay.bash
 source /opt/asr-venv/bin/activate
 ros2 run asr_node asr_node
 ```
@@ -71,15 +69,15 @@ ros2 run asr_node asr_node
 语音控制终端执行以下命令。默认预演移动，状态查询和灯光指令可以直接执行。
 
 ```bash
-source /home/ws/voice_control_ws/install/setup.bash
-source /home/ws/voice_control_ws/.venv/bin/activate
+source /home/ws/scripts/overlay.bash
+source /home/ws/venvs/voice_control/bin/activate
 ros2 run voice_control_ws voice_control_node
 ```
 
 TTS 终端执行以下命令。看到 `AISHELL3 ready` 后可发送文字。
 
 ```bash
-source /home/ws/tts_ws/install/setup.bash
+source /home/ws/scripts/overlay.bash
 source /opt/asr-venv/bin/activate
 ros2 run tts_node tts_node
 ```
@@ -113,14 +111,14 @@ ros2 topic pub --once /asr/text std_msgs/msg/String "{data: '现在电池电压�
 ros2 topic pub --once /tts/text std_msgs/msg/String "{data: '这是中文语音合成测试。'}"
 ```
 
-现有 ASR 和 TTS 节点处理的是 ROS 消息。现场收音需由录音程序向 `/asr/audio` 发送 WAV，扬声器播报需由播放程序订阅 `/tts/audio`。可先用 [ASR 样例脚本](../asr_ws/scripts/test_asr.py) 和 [TTS 独立试听命令](../tts_ws/README.md) 分别排查模型和音频设备。
+现有 ASR 和 TTS 节点处理的是 ROS 消息。现场收音需由录音程序向 `/asr/audio` 发送 WAV，扬声器播报需由播放程序订阅 `/tts/audio`。可先用 [ASR 样例脚本](../modules/asr/scripts/test_asr.py) 和 [TTS 独立试听命令](../modules/tts/README.md) 分别排查模型和音频设备。
 
 ### 用 WAV 验证 ASR 话题
 
 在容器的同一 ROS 域运行 `ros2 topic echo /asr/text`。在另一个已加载 Humble 环境的容器终端，把下面的文件路径替换成容器内实际可读的 WAV 路径后执行。
 
 ```bash
-python3 - /home/ws/asr_ws/models/sensevoice/test_wavs/zh.wav <<'PY_WAV'
+python3 - /home/ws/data/models/asr/sensevoice/test_wavs/zh.wav <<'PY_WAV'
 from array import array
 from pathlib import Path
 import sys
@@ -151,9 +149,9 @@ PY_WAV
 
 建议把相机与深度节点一起运行在 Jetson 宿主机的 Jazzy 环境中。跨宿主机 Jazzy 和容器 Humble 的 UDP 数据测试曾收到深度图，复测出现过 DDS 反序列化错误，同版本链路更适合现场使用。
 
-相机节点读取已有海康 MVS 采集生成的 `/tmp/xdzs_hik_stream/hik_front.preview.jpg`。先通过现有平台启动 `hik_front` 推流，使文件持续更新。节点会跳过超过两秒的预览，使用 `preview_path` 参数可指定其他预览路径。深度节点使用 Python 3.12 的 `depth_ws/.venv`，环境需有可用的 PyTorch、TorchVision、OpenCV、NumPy 和 ROS Python 依赖。若在新 Jetson 上重建环境，PyTorch 应与该机 JetPack/CUDA 匹配；已有环境使用 `--system-site-packages` 访问 ROS 所需的系统 Python 依赖。
+相机节点读取已有海康 MVS 采集生成的 `/tmp/xdzs_hik_stream/hik_front.preview.jpg`。先通过现有平台启动 `hik_front` 推流，使文件持续更新。节点会跳过超过两秒的预览，使用 `preview_path` 参数可指定其他预览路径。深度节点使用 Python 3.12 的 `venvs/depth`，环境需有可用的 PyTorch、TorchVision、OpenCV、NumPy 和 ROS Python 依赖。若在新 Jetson 上重建环境，PyTorch 应与该机 JetPack/CUDA 匹配；已有环境使用 `--system-site-packages` 访问 ROS 所需的系统 Python 依赖。
 
-深度模型默认读取 `depth_ws/metric_depth/checkpoints/depth_anything_v2_metric_hypersim_vits.pth`，使用 **Hypersim ViT-S 米制模型**。上游模型下载信息见 [Depth Anything V2 米制模型说明](https://github.com/DepthAnything/Depth-Anything-V2/tree/main/metric_depth#pre-trained-models)。
+深度模型默认读取 `data/models/depth/depth_anything_v2_metric_hypersim_vits.pth`，使用 **Hypersim ViT-S 米制模型**。上游模型下载信息见 [Depth Anything V2 米制模型说明](https://github.com/DepthAnything/Depth-Anything-V2/tree/main/metric_depth#pre-trained-models)。
 
 ### 构建与启动
 
@@ -162,9 +160,9 @@ PY_WAV
 ```bash
 source /opt/ros/jazzy/setup.bash
 export ROS_DOMAIN_ID=20
-cd /home/jetson/robot/camera_ws
-colcon build --packages-select hik_camera
-source install/setup.bash
+cd /home/jetson/robot
+bash scripts/build_host_vision.sh
+source host_ws/install/setup.bash
 ros2 run hik_camera hik_camera_node
 ```
 
@@ -173,10 +171,10 @@ ros2 run hik_camera hik_camera_node
 ```bash
 source /opt/ros/jazzy/setup.bash
 export ROS_DOMAIN_ID=20
-cd /home/jetson/robot/depth_ws
-colcon build --packages-select depth_estimation
-source install/setup.bash
-source .venv/bin/activate
+cd /home/jetson/robot
+bash scripts/build_host_vision.sh
+source host_ws/install/setup.bash
+source venvs/depth/bin/activate
 ros2 run depth_estimation depth_node
 ```
 
