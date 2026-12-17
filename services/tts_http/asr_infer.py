@@ -59,7 +59,7 @@ def _load_recognizer():
         import sherpa_onnx  # type: ignore
     except Exception as exc:
         _recognizer_err = (
-            "sherpa_onnx 未安装：%s（在 venvs/asr: pip install sherpa-onnx==1.10.30 soundfile）"
+            "sherpa_onnx 未安装：%s（在 modules/asr/.venv: pip install sherpa-onnx==1.10.30 soundfile）"
             % exc
         )
         # 版本以机上 requirements 为准；上面提示可改

@@ -6,7 +6,7 @@
   GET  /healthz
   POST /robot_platform/tts/play  body {"text":"...","volume":0~2}（>1 为软件放大）
 
-引擎：机上已有 AISHELL3（modules/tts + venvs/asr），经 HTTP 暴露，
+引擎：机上已有 AISHELL3（modules/tts + modules/asr/.venv），经 HTTP 暴露，
 不走 ROS /tts/* 话题，避免双栈替换主路径。
 """
 from __future__ import annotations
@@ -27,7 +27,7 @@ TTS_WS = ROOT / "modules" / "tts"
 VENV_PY = Path(
     os.environ.get(
         "XDZS_TTS_PYTHON",
-        str(ROOT / "venvs" / "asr" / "bin" / "python"),
+        str(ROOT / "modules" / "asr" / ".venv" / "bin" / "python"),
     )
 )
 PORT = int(os.environ.get("XDZS_TTS_PORT", "8020"))
@@ -224,7 +224,7 @@ def _asr_script() -> Path:
 
 
 def _asr_python() -> str:
-    """优先专用 ASR 解释器，否则与 TTS 同 venv（venvs/asr）。"""
+    """优先专用 ASR 解释器，否则与 TTS 同 venv（modules/asr/.venv）。"""
     return (
         os.environ.get("XDZS_ASR_PYTHON")
         or os.environ.get("XDZS_TTS_PYTHON")

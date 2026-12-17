@@ -39,7 +39,7 @@ source /opt/ros/humble/setup.bash
 cd /home/ws/modules/voice_control
 bash /home/ws/scripts/build_overlay.sh
 source /home/ws/scripts/overlay.bash
-source /home/ws/venvs/voice_control/bin/activate
+source /home/ws/modules/voice_control/.venv/bin/activate
 export ROS_DOMAIN_ID=20
 ros2 run voice_control_ws voice_control_node
 ```

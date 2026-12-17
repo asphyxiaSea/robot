@@ -12,8 +12,8 @@ if [[ -z "${XDZS_OAK_PYTHON:-}" ]]; then
   for _p in \
     "${DIR}/.venv/bin/python" \
     /home/jetson/xdzs_oak_stream/.venv/bin/python \
-    /home/jetson/robot/venvs/depth/bin/python \
-    /home/jetson/robot/venvs/asr/bin/python \
+    /home/jetson/robot/robot_ws/src/depth/src/depth_estimation/.venv/bin/python \
+    /home/jetson/robot/modules/asr/.venv/bin/python \
     /usr/bin/python3; do
     if [[ -x "$_p" ]] && "$_p" -c "import depthai" >/dev/null 2>&1; then
       XDZS_OAK_PYTHON="$_p"

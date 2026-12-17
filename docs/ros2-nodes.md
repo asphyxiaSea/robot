@@ -41,8 +41,8 @@ python3 -m venv --without-pip --system-site-packages /opt/asr-venv
 python3 -m pip install --target /opt/asr-venv/lib/python3.10/site-packages \
   -r /home/ws/modules/asr/requirements.txt -r /home/ws/modules/tts/requirements.txt
 
-python3 -m venv --without-pip --system-site-packages /home/ws/venvs/voice_control
-python3 -m pip install --target /home/ws/venvs/voice_control/lib/python3.10/site-packages \
+python3 -m venv --without-pip --system-site-packages /home/ws/modules/voice_control/.venv
+python3 -m pip install --target /home/ws/modules/voice_control/.venv/lib/python3.10/site-packages \
   -r /home/ws/modules/voice_control/requirements.txt
 
 bash /home/ws/scripts/build_overlay.sh
@@ -70,7 +70,7 @@ ros2 run asr_node asr_node
 
 ```bash
 source /home/ws/scripts/overlay.bash
-source /home/ws/venvs/voice_control/bin/activate
+source /home/ws/modules/voice_control/.venv/bin/activate
 ros2 run voice_control_ws voice_control_node
 ```
 
@@ -149,7 +149,7 @@ PY_WAV
 
 建议把相机与深度节点一起运行在 Jetson 宿主机的 Jazzy 环境中。跨宿主机 Jazzy 和容器 Humble 的 UDP 数据测试曾收到深度图，复测出现过 DDS 反序列化错误，同版本链路更适合现场使用。
 
-相机节点读取已有海康 MVS 采集生成的 `/tmp/xdzs_hik_stream/hik_front.preview.jpg`。先通过现有平台启动 `hik_front` 推流，使文件持续更新。节点会跳过超过两秒的预览，使用 `preview_path` 参数可指定其他预览路径。深度节点使用 Python 3.12 的 `venvs/depth`，环境需有可用的 PyTorch、TorchVision、OpenCV、NumPy 和 ROS Python 依赖。若在新 Jetson 上重建环境，PyTorch 应与该机 JetPack/CUDA 匹配；已有环境使用 `--system-site-packages` 访问 ROS 所需的系统 Python 依赖。
+相机节点读取已有海康 MVS 采集生成的 `/tmp/xdzs_hik_stream/hik_front.preview.jpg`。先通过现有平台启动 `hik_front` 推流，使文件持续更新。节点会跳过超过两秒的预览，使用 `preview_path` 参数可指定其他预览路径。深度节点使用 Python 3.12 的 `robot_ws/src/depth/src/depth_estimation/.venv`，环境需有可用的 PyTorch、TorchVision、OpenCV、NumPy 和 ROS Python 依赖。若在新 Jetson 上重建环境，PyTorch 应与该机 JetPack/CUDA 匹配；已有环境使用 `--system-site-packages` 访问 ROS 所需的系统 Python 依赖。
 
 深度模型默认读取 `data/models/depth/depth_anything_v2_metric_hypersim_vits.pth`，使用 **Hypersim ViT-S 米制模型**。上游模型下载信息见 [Depth Anything V2 米制模型说明](https://github.com/DepthAnything/Depth-Anything-V2/tree/main/metric_depth#pre-trained-models)。
 
@@ -174,7 +174,7 @@ export ROS_DOMAIN_ID=20
 cd /home/jetson/robot
 bash scripts/build_host_vision.sh
 source host_ws/install/setup.bash
-source venvs/depth/bin/activate
+source robot_ws/src/depth/src/depth_estimation/.venv/bin/activate
 ros2 run depth_estimation depth_node
 ```
 

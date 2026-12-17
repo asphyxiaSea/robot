@@ -27,7 +27,7 @@ command = sp.check_output(["systemctl","show",unit,"-p","ExecStart","-p","Enviro
 pid = int(sp.check_output(["systemctl","show",unit,"-p","MainPID","--value"]))
 if pid:
     command += (Path('/proc')/str(pid)/'cmdline').read_bytes().decode(errors="replace")
-if not pid or "asr_ws/" in command or "tts_ws/" in command or "/venvs/asr/bin/python" not in command:
+if not pid or "asr_ws/" in command or "tts_ws/" in command or "/modules/asr/.venv/bin/python" not in command:
     busy.update(["asr_ws","tts_ws"])
 for name,dest in targets.items():
     p = root/name

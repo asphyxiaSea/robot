@@ -34,6 +34,6 @@ ros2 topic pub --once /tts/text std_msgs/msg/String "{data: '已到达充电点�
 
 ```bash
 cd /home/jetson/robot
-venvs/asr/bin/python modules/tts/scripts/synthesize.py '已到达充电点。'
+modules/asr/.venv/bin/python modules/tts/scripts/synthesize.py '已到达充电点。'
 pw-play modules/tts/demo.wav
 ```

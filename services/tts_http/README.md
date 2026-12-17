@@ -5,7 +5,7 @@
 - `GET /healthz`
 - `POST /robot_platform/tts/play` → `{"played":true/false}`
 
-引擎用机上已有 **AISHELL3**（`modules/tts` + `venvs/asr`），经 HTTP 暴露，**不**改 Agent 主路径、**不**用 ROS `/tts/*` 话题替换 `:8020`。
+引擎用机上已有 **AISHELL3**（`modules/tts` + `modules/asr/.venv`），经 HTTP 暴露，**不**改 Agent 主路径、**不**用 ROS `/tts/*` 话题替换 `:8020`。
 
 ## 安装
 

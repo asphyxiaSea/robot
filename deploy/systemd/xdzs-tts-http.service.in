@@ -20,7 +20,7 @@ Environment=PULSE_SERVER=@@PULSE_SERVER@@
 Environment=XDZS_TTS_ALSA_DEVICE=@@XDZS_TTS_ALSA_DEVICE@@
 Environment=XDZS_TTS_DIGITAL_GAIN=@@XDZS_TTS_DIGITAL_GAIN@@
 Environment=XDZS_TTS_SINK=@@XDZS_TTS_SINK@@
-ExecStart=/home/jetson/robot/venvs/asr/bin/python /home/jetson/robot/services/tts_http/tts_http_bridge.py
+ExecStart=/home/jetson/robot/modules/asr/.venv/bin/python /home/jetson/robot/services/tts_http/tts_http_bridge.py
 Restart=on-failure
 RestartSec=3
 StandardOutput=journal
