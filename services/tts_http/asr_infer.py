@@ -7,7 +7,7 @@
   → stdout JSON：{"ok":true,"text":"...","engine":"SenseVoice/sherpa-onnx",...}
 
 环境（可选）：
-  XDZS_ASR_MODEL_DIR  含 model.int8.onnx + tokens.txt（默认 …/data/models/asr/sensevoice）
+  XDZS_ASR_MODEL_DIR  含 model.int8.onnx + tokens.txt（默认 …/asr_ws/models/sensevoice）
   XDZS_ASR_LANG       zh|en|auto…（默认 zh）
   XDZS_ASR_THREADS    默认 2
   XDZS_ASR_PROVIDER   cpu|cuda（默认 cpu）
@@ -36,6 +36,14 @@ def _model_dir() -> Path:
     if forced:
         return Path(forced).expanduser()
     root = Path(os.environ.get("XDZS_TTS_ROOT") or "/home/jetson/robot").expanduser()
+    # 机载重构：asr_ws → data/models/asr；兼容旧路径
+    for cand in (
+        root / "data" / "models" / "asr" / "sensevoice",
+        root / "modules" / "asr" / "models" / "sensevoice",
+        root / "asr_ws" / "models" / "sensevoice",
+    ):
+        if (cand / "model.int8.onnx").is_file():
+            return cand
     return root / "data" / "models" / "asr" / "sensevoice"
 
 
@@ -59,7 +67,7 @@ def _load_recognizer():
         import sherpa_onnx  # type: ignore
     except Exception as exc:
         _recognizer_err = (
-            "sherpa_onnx 未安装：%s（在 modules/asr/.venv: pip install sherpa-onnx==1.10.30 soundfile）"
+            "sherpa_onnx 未安装：%s（在 asr_ws/.venv: pip install sherpa-onnx==1.10.30 soundfile）"
             % exc
         )
         # 版本以机上 requirements 为准；上面提示可改

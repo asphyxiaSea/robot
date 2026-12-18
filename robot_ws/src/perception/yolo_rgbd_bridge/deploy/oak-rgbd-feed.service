@@ -1,0 +1,11 @@
+[Unit]
+Description=OAK RGB-D input for the vision dashboard
+PartOf=vision@oak.service
+After=vision@oak.service
+
+[Service]
+ExecStart=/usr/bin/docker exec robot_ros_humble bash /home/ws/robot_ws/src/perception/yolo_rgbd_bridge/deploy/feed.sh start
+ExecStop=/usr/bin/docker exec robot_ros_humble bash /home/ws/robot_ws/src/perception/yolo_rgbd_bridge/deploy/feed.sh stop
+Restart=on-failure
+RestartSec=6
+TimeoutStopSec=12

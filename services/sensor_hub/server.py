@@ -29,7 +29,7 @@ PORT = int(os.environ.get("SENSOR_HUB_PORT", "18765"))
 def _load_config():
     path = os.environ.get(
         "SENSOR_HUB_CONFIG",
-        os.path.join(_HERE, "config.json"),
+        os.path.join(_HERE, "config", "config.json"),
     )
     if os.path.isfile(path):
         with open(path, "r", encoding="utf-8") as f:

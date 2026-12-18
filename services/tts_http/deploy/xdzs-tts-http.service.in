@@ -1,0 +1,30 @@
+[Unit]
+Description=XDZS host TTS HTTP bridge (:8020)
+After=network.target sound.target
+Wants=network.target
+
+[Service]
+Type=simple
+User=jetson
+Group=jetson
+WorkingDirectory=/home/jetson/robot/services/tts_http
+Environment=XDZS_TTS_ROOT=@@XDZS_TTS_ROOT@@
+Environment=XDZS_TTS_PYTHON=@@XDZS_TTS_PYTHON@@
+Environment=XDZS_TTS_PORT=@@XDZS_TTS_PORT@@
+Environment=XDZS_TTS_SPEAKER=@@XDZS_TTS_SPEAKER@@
+# PipeWire / Pulse 用户会话（system 服务需显式注入）
+Environment=XDG_RUNTIME_DIR=@@XDG_RUNTIME_DIR@@
+Environment=PIPEWIRE_RUNTIME_DIR=@@PIPEWIRE_RUNTIME_DIR@@
+Environment=PULSE_SERVER=@@PULSE_SERVER@@
+# Type-C 已接：USB PnP = card2；小声再加大 XDZS_TTS_DIGITAL_GAIN（默认 2.5）
+Environment=XDZS_TTS_ALSA_DEVICE=@@XDZS_TTS_ALSA_DEVICE@@
+Environment=XDZS_TTS_DIGITAL_GAIN=@@XDZS_TTS_DIGITAL_GAIN@@
+Environment=XDZS_TTS_SINK=@@XDZS_TTS_SINK@@
+ExecStart=@@XDZS_TTS_PYTHON@@ /home/jetson/robot/services/tts_http/tts_http_bridge.py
+Restart=on-failure
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

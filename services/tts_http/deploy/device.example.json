@@ -1,0 +1,12 @@
+{
+  "XDZS_TTS_ROOT": null,
+  "XDZS_TTS_PYTHON": null,
+  "XDZS_TTS_PORT": null,
+  "XDZS_TTS_SPEAKER": null,
+  "XDG_RUNTIME_DIR": null,
+  "PIPEWIRE_RUNTIME_DIR": null,
+  "PULSE_SERVER": null,
+  "XDZS_TTS_ALSA_DEVICE": null,
+  "XDZS_TTS_DIGITAL_GAIN": null,
+  "XDZS_TTS_SINK": null
+}

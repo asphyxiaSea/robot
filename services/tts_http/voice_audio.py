@@ -20,7 +20,7 @@
   ollamaUrl          Ollama HTTP 根（默认 http://127.0.0.1:11434）
   ollamaTimeoutSec   Ollama 超时秒（默认 2.0，范围 0.5～8）
 
-落盘：同目录 voice_audio.json；平台库为断电权威，上线回推。
+落盘：config/voice_audio.json；平台库为断电权威，上线回推。
 """
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ from typing import Any, Dict, List, Tuple
 _PARAMS_PATH = Path(
     os.environ.get(
         "XDZS_VOICE_AUDIO_PATH",
-        str(Path(__file__).resolve().parent / "voice_audio.json"),
+        str(Path(__file__).resolve().parent / "config" / "voice_audio.json"),
     )
 )
 

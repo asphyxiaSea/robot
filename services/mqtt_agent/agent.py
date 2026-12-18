@@ -30,8 +30,7 @@ import uuid
 
 # 保证从仓库根或 mqtt_agent 目录启动都能 import stack_local
 _AGENT_DIR = os.path.dirname(os.path.abspath(__file__))
-if _AGENT_DIR not in sys.path:
-    sys.path.insert(0, _AGENT_DIR)
+sys.path.insert(0, os.path.join(_AGENT_DIR, "src"))
 
 try:
     import paho.mqtt.client as mqtt
@@ -854,9 +853,7 @@ def _load_debug_console_mqtt_config():
     """
     candidates = [
         os.environ.get("DEBUG_CONSOLE_MQTT_CONFIG") or "",
-        os.path.join(_AGENT_DIR, os.pardir, "debug_console", "config", "mqtt.json"),
-        "/home/ws/services/debug_console/config/mqtt.json",
-        "/home/jetson/robot/services/debug_console/config/mqtt.json",
+        os.path.join(_AGENT_DIR, "config", "mqtt.json"),
     ]
     key_map = {
         "host": "MQTT_HOST",

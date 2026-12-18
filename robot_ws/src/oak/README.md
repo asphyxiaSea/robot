@@ -35,3 +35,7 @@ docker exec -it robot_ros_humble bash /home/ws/scripts/oak.sh map
 使用 /oak_mapping/odom 视觉里程计，不启动底盘、雷达或导航，不依赖底盘 /odom。保持相机平稳，避免快速转动，检查跟踪是否连续。用 Ctrl+C 正常结束并等待数据库写入完成。每次默认新建 ~/robot/data/maps/oak_时间戳.db，保存 RTAB-Map 数据库，网格模型需另行导出。
 
 默认沿用原厂 3d_camera_link 作为相机父坐标系。重新安装后的底盘到相机外参尚未标定。当前适合相机独立测试，融合机器人定位前需核实 TF 和外参。
+
+## YOLO 实时测距
+
+[容器内桥接节点的启动、参数和结果](../perception/yolo_rgbd_bridge/README.md)。相机已运行时只启动桥接节点。

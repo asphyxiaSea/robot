@@ -28,7 +28,7 @@ def _ensure_agent_path() -> None:
     env = os.environ.get("XDZS_MQTT_AGENT_PATH") or ""
     if env:
         roots.append(Path(env))
-    roots.append(Path(os.environ.get("XDZS_TTS_ROOT", "/home/jetson/robot")) / "mqtt_agent")
+    roots.append(Path(os.environ.get("XDZS_TTS_ROOT", "/home/jetson/robot")) / "services" / "mqtt_agent")
     # 仓内相对路径（开发机）
     here = Path(__file__).resolve().parent
     roots.append(here.parent / "mqtt_agent")
@@ -123,7 +123,7 @@ def _docker_py_exec(code: str) -> Dict[str, Any]:
 def _set_led(on: bool) -> Dict[str, Any]:
     _ensure_agent_path()
     try:
-        from led_local import set_led
+        from mqtt_api import set_led
 
         ok, data = set_led({"on": bool(on)})
         if ok:
@@ -133,7 +133,7 @@ def _set_led(on: bool) -> Dict[str, Any]:
         if "websocket" in err.lower() or "No module named" in err:
             on_lit = "True" if on else "False"
             return _docker_py_exec(
-                "from led_local import set_led\n"
+                "from mqtt_api import set_led\n"
                 "ok,data=set_led({'on':%s})\n"
                 "out={'ok':bool(ok),'data':data if isinstance(data,dict) else str(data)[:120]}\n"
                 % on_lit
@@ -144,7 +144,7 @@ def _set_led(on: bool) -> Dict[str, Any]:
         if "websocket" in err.lower() or "No module named" in err:
             on_lit = "True" if on else "False"
             return _docker_py_exec(
-                "from led_local import set_led\n"
+                "from mqtt_api import set_led\n"
                 "ok,data=set_led({'on':%s})\n"
                 "out={'ok':bool(ok),'data':data if isinstance(data,dict) else str(data)[:120]}\n"
                 % on_lit
@@ -155,7 +155,7 @@ def _set_led(on: bool) -> Dict[str, Any]:
 def _emergency_stop() -> Dict[str, Any]:
     _ensure_agent_path()
     try:
-        import ros_prim_local
+        from mqtt_api import ros_prim_local
 
         client = ros_prim_local.RosbridgeClient()
         hold_thread = None
@@ -194,7 +194,7 @@ def _emergency_stop() -> Dict[str, Any]:
         err = str(exc)[:160]
         if "websocket" in err.lower() or "No module named" in err:
             return _docker_py_exec(
-                "import threading,time,ros_prim_local\n"
+                "import threading,time;from mqtt_api import ros_prim_local\n"
                 "client=ros_prim_local.RosbridgeClient()\n"
                 "hold_thread=None\n"
                 "def zero():\n"
@@ -365,7 +365,7 @@ def _mission_busy() -> bool:
     """任务占用时跳过 Ollama（规则+急停仍可用）。"""
     try:
         _ensure_agent_path()
-        from onboard_state import snapshot_for_health
+        from mqtt_api import snapshot_for_health
 
         snap = snapshot_for_health() or {}
         return bool(snap.get("missionBusy"))

@@ -42,8 +42,11 @@ class Aishell3:
             raise ValueError(f"speaker must be between 0 and {self._tts.num_speakers - 1}")
         self._speaker = speaker
 
-    def generate(self, text):
-        audio = self._tts.generate(text, sid=self._speaker)
+    def generate(self, text, speaker=None):
+        sid = self._speaker if speaker is None else speaker
+        if not 0 <= sid < self._tts.num_speakers:
+            raise ValueError("Invalid speaker")
+        audio = self._tts.generate(text, sid=sid)
         if not len(audio.samples) or audio.sample_rate <= 0:
             raise ValueError("AISHELL3 returned no audio")
         return audio

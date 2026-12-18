@@ -6,8 +6,8 @@
   GET  /healthz
   POST /robot_platform/tts/play  body {"text":"...","volume":0~2}（>1 为软件放大）
 
-引擎：机上已有 AISHELL3（tts_ws + asr_ws/.venv），经 HTTP 暴露，
-不走 ROS /tts/* 话题，避免双栈替换主路径。
+引擎：机上 AISHELL3（modules/tts + modules/asr/.venv；兼容旧 tts_ws/asr_ws），
+经 HTTP 暴露，不走 ROS /tts/* 话题，避免双栈替换主路径。
 """
 from __future__ import annotations
 
@@ -23,11 +23,28 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(os.environ.get("XDZS_TTS_ROOT", "/home/jetson/robot")).expanduser()
-TTS_WS = ROOT / "tts_ws"
+
+
+def _resolve_tts_ws() -> Path:
+    """AISHELL3 工作区：机载重构后 tts_ws → modules/tts，兼容旧路径。"""
+    forced = (os.environ.get("XDZS_TTS_WS") or "").strip()
+    if forced:
+        return Path(forced).expanduser()
+    for cand in (
+        ROOT / "modules" / "tts",
+        ROOT / "tts_ws",
+        ROOT / "services" / "tts_http" / "tts_ws",
+    ):
+        if (cand / "scripts" / "aishell3.py").is_file() or (cand / "models").exists():
+            return cand
+    return ROOT / "modules" / "tts"
+
+
+TTS_WS = _resolve_tts_ws()
 VENV_PY = Path(
     os.environ.get(
         "XDZS_TTS_PYTHON",
-        str(ROOT / "asr_ws" / ".venv" / "bin" / "python"),
+        str(ROOT / "modules" / "asr" / ".venv" / "bin" / "python"),
     )
 )
 PORT = int(os.environ.get("XDZS_TTS_PORT", "8020"))
@@ -240,7 +257,18 @@ def _asr_probe() -> dict:
     if not script.is_file():
         out["asrHint"] = "缺少 asr_infer.py"
         return out
-    model = Path(os.environ.get("XDZS_TTS_ROOT") or "/home/jetson/robot") / "asr_ws" / "models" / "sensevoice" / "model.int8.onnx"
+    root = Path(os.environ.get("XDZS_TTS_ROOT") or "/home/jetson/robot")
+    model = None
+    for cand in (
+        root / "data" / "models" / "asr" / "sensevoice" / "model.int8.onnx",
+        root / "modules" / "asr" / "models" / "sensevoice" / "model.int8.onnx",
+        root / "asr_ws" / "models" / "sensevoice" / "model.int8.onnx",
+    ):
+        if cand.is_file():
+            model = cand
+            break
+    if model is None:
+        model = root / "data" / "models" / "asr" / "sensevoice" / "model.int8.onnx"
     try:
         r = subprocess.run(
             [py, "-c", "import sherpa_onnx, soundfile; print('ok')"],
@@ -300,7 +328,7 @@ def _asound_cards_text() -> str:
         return ""
 
 
-def _find_card_plughw(*needles: str, default: str = "plughw:2,0") -> str:
+def _find_card_plughw(*needles: str, default: str = "") -> str:
     text = _asound_cards_text()
     for line in text.splitlines():
         low = line.lower()
@@ -312,16 +340,31 @@ def _find_card_plughw(*needles: str, default: str = "plughw:2,0") -> str:
 
 
 def _resolve_pnp_plughw() -> str:
-    """播报/喇叭：优先环境变量；否则 USB PnP Audio（音频板）。"""
-    forced = (os.environ.get("XDZS_TTS_ALSA_DEVICE") or "").strip()
-    if forced:
-        return forced
-    return _find_card_plughw(
+    """播报/喇叭：按卡名解析 USB PnP（音频板）。
+
+    USB 重枚举后 card 号会变（曾 plughw:2,0，现常为 plughw:1,0），
+    故不可死盯环境变量里的旧卡号。XDZS_TTS_ALSA_DEVICE：
+    - 空 / auto / pnp：只用卡名发现
+    - 显式 plughw:N,M：仅当与当前 PnP 一致时采用；否则忽略过期值
+    """
+    discovered = _find_card_plughw(
         "USB PnP Audio",
         "Solid State",
         "USB PnP Audio Device",
-        default="plughw:2,0",
+        default="",
     )
+    forced = (os.environ.get("XDZS_TTS_ALSA_DEVICE") or "").strip()
+    if forced.lower() in ("", "auto", "pnp", "discover"):
+        return discovered or "default"
+    if discovered:
+        if forced == discovered:
+            return forced
+        print(
+            "[tts-http] ALSA_DEVICE=%s 过期（非当前 PnP），改用 %s" % (forced, discovered),
+            flush=True,
+        )
+        return discovered
+    return forced
 
 
 def _resolve_camera_capture() -> str:
@@ -657,9 +700,9 @@ def _play_wav_alsa(
     env = _play_env()
     device = _resolve_pnp_plughw()
     _boost_hw_volume(device, speaker_pct=speaker_pct, mic_capture_pct=mic_capture_pct)
+    # 只走解析到的 PnP；勿再硬编码 plughw:2,0（易打到 HDA/Dummy）
     cmds = [
         ["aplay", "-D", device, "-q", str(path)],
-        ["aplay", "-D", "plughw:2,0", "-q", str(path)],
     ]
     # Dummy sink 时 pw-play 会吞音频仍返回 0，必须跳过
     if not _default_sink_is_dummy(env):

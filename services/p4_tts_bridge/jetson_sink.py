@@ -219,12 +219,12 @@ if __name__ == "__main__":
     import sys
 
     if len(sys.argv) < 2:
-        print("usage: jetson_sink.py ping|play <wav>")
+        print("usage: jetson_sink.py ping|play <wav> [volume]")
         raise SystemExit(2)
     op = sys.argv[1]
     if op == "ping":
         print(json.dumps(ping(), ensure_ascii=False))
     elif op == "play" and len(sys.argv) >= 3:
-        print(json.dumps(play_wav_file(sys.argv[2]), ensure_ascii=False))
+        print(json.dumps(play_wav_file(sys.argv[2], volume=float(sys.argv[3]) if len(sys.argv) > 3 else 0.8), ensure_ascii=False))
     else:
         raise SystemExit(2)

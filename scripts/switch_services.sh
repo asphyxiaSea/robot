@@ -9,12 +9,12 @@ for file in "${files[@]}"; do
 done
 if [[ ${1:-} == --check ]]; then
     python3 scripts/robot_layout.py --strict
-    docker exec -w /home/ws robot_ros_humble python3 -B services/tests/check_mqtt_dispatch.py
-    bash services/scripts/refresh_service_processes.sh --check
+    docker exec -w /home/ws robot_ros_humble python3 -B services/mqtt_agent/tests/check_dispatch.py
+    bash scripts/refresh_service_processes.sh --check
     exit
 fi
 sudo -v
-bash services/scripts/refresh_service_processes.sh --check
+bash scripts/refresh_service_processes.sh --check
 suffix=".before-services-$(date +%s)"
 sudo sed -E -i"$suffix" 's@(/home/ws/|/home/jetson/robot/)(mqtt_agent|debug_console|sensor_hub|tts_http)(/|$|[^a-zA-Z0-9_])@\1services/\2\3@g' "${files[@]}"
 sudo systemctl daemon-reload
@@ -23,7 +23,7 @@ sleep 3
 systemctl is-active xdzs-sensor-hub xdzs-tts-http
 python3 deploy/manage.py
 
-bash services/scripts/refresh_service_processes.sh --apply
+bash scripts/refresh_service_processes.sh --apply
 for i in {1..12}; do
     sleep 5
     if python3 scripts/check_service_paths.py > /dev/null 2>&1; then

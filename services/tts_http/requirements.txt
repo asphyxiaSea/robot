@@ -1,0 +1,5 @@
+numpy==2.5.5
+soundfile==0.14.0
+sherpa-onnx==2.0.3
+pyserial==3.5
+websocket-client

@@ -1,43 +1,20 @@
 # 机器人业务服务
 
-五个业务模块共用本目录的配置、运行数据、部署文件和测试。日常开发从本目录开始，无需修改上一级的机器人配置。
+各目录独立维护源码、配置和部署文件。只为需要的服务创建数据、日志和测试目录。
 
-| 目录 | 内容 |
-| --- | --- |
-| mqtt_agent | MQTT、运动控制、导航任务和设备管理 |
-| debug_console | Web 调试控制台 |
-| sensor_hub | 串口传感器接入 |
-| tts_http | 语音识别、合成和 HTTP 接口 |
-| p4_tts_bridge | P4 音频桥接 |
-| config | agent、console、sensors、voice 的共享访问入口 |
-| data | state 设备状态和 models/vision 模型入口 |
-| logs | ops_log.jsonl 操作记录入口 |
-| scripts | 业务启停和配置检查 |
-| deploy | systemd 模板、启动脚本和本机部署参数 |
-| tests | 配置测试和 MQTT 离线测试 |
-| docs | [MQTT 模块说明](docs/mqtt-agent.md) |
+| 项目 | 运行位置 | 入口 | 管理方式 |
+| --- | --- | --- | --- |
+| [mqtt_agent](mqtt_agent/README.md) | Humble 容器 | agent.py | xdzs-mqtt-agent |
+| [debug_console](debug_console/README.md) | Humble 容器 | server.py，8088 | xdzs-debug-console |
+| [sensor_hub](sensor_hub/README.md) | 宿主机 | server.py，18765 | xdzs-sensor-hub |
+| [tts_http](tts_http/README.md) | 宿主机 | tts_http_bridge.py，8020 | xdzs-tts-http |
+| [voice_control](voice_control/README.md) | 宿主机 | scripts/api.py，19466 | systemctl --user start xdzs-voice-control |
+| [p4_tts_bridge](p4_tts_bridge/README.md) | 宿主机 | jetson_sink.py | 按需调用 |
 
-## 从 services 目录执行
+voice_control 使用独立的用户级单元，仅解析意图。其余常驻服务的 deploy/ 包含 systemd 模板、设备参数样例和私有 device.json。部署核对见[部署说明](../deploy/README.md)。从宿主机查看状态和日志，确认机器人空闲后再单独重启。
 
-    bash scripts/service.sh status
-    python3 scripts/layout.py --strict
-    python3 -B tests/check_layout.py
-    docker exec -w /home/ws/services robot_ros_humble python3 -B tests/check_mqtt_dispatch.py
+    systemctl status xdzs-mqtt-agent
+    journalctl -u xdzs-mqtt-agent -n 50
+    sudo systemctl restart xdzs-mqtt-agent
 
-缺少访问入口时运行 python3 scripts/layout.py --apply。已有文件不会被覆盖。
-config、data 和 logs 下的入口都是相对软链接。编辑前用 readlink -f 确认实际文件，
-需要原子替换时请写入真实路径。设备密钥、运行状态、模型和 deploy/local 不提交。
-
-## 部署和运行
-
-在 Jetson 上执行 python3 deploy/manage.py 核对四个服务。部署人员可用
-python3 deploy/manage.py --stage "$HOME/services-stage-$(date +%s)" 在新目录生成安装文件。
-实际安装需要管理员权限。脚本不会自动授予权限。
-
-服务操作使用 bash scripts/service.sh restart sensor_hub，可将 restart 替换成 start 或 stop。
-支持 mqtt_agent、sensor_hub、debug_console、tts_http。另两个模块没有独立的 systemd 服务。
-容器内进程可能在 systemd 停止后继续运行，需另查 docker top robot_ros_humble。
-MQTT 启动可能恢复导航任务，只在机器人空闲且现场允许时操作。
-
-当前依赖整机提供的 ROS、Docker、地图、语音环境和硬件驱动。服务仍共用原 Git 仓库；
-debug_console 和本机配置沿用原有忽略策略，首次部署须单独提供。
+调试台和 tts_http 内的设备控制逻辑通过 mqtt_agent/mqtt_api.py 使用本地能力，需同机部署 MQTT 代码。调试台的 MQTT 设置保存到 mqtt_agent/config/mqtt.json，重启 Agent 后加载。mqtt_agent 通过 HTTP 访问 sensor_hub 和 tts_http。语音业务选择 P4 输出时用命令行传递 WAV 文件和音量。

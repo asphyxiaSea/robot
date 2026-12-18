@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.8)
+project(yolo_rgbd_bridge)
+find_package(ament_cmake REQUIRED)
+install(PROGRAMS scripts/bridge.py DESTINATION lib/${PROJECT_NAME} RENAME bridge)
+install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
+ament_package()

@@ -1,0 +1,2 @@
+*/deploy/*.service.in -text
+*/deploy/*.sh text eol=lf

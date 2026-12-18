@@ -1,0 +1,16 @@
+[Unit]
+Description=XDZS voice intent HTTP service
+StartLimitIntervalSec=60
+StartLimitBurst=4
+
+[Service]
+WorkingDirectory=%h/robot/services/voice_control
+UnsetEnvironment=PYTHONPATH
+ExecStart=%h/robot/services/voice_control/.venv/bin/python -B -m uvicorn api:app --app-dir scripts --host 127.0.0.1 --port 19466 --limit-concurrency 12 --no-access-log
+KillSignal=SIGINT
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

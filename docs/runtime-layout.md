@@ -19,8 +19,7 @@ Run without flags to inspect a partially provisioned device.
 | data/maps | OAK and fusion map databases |
 | data/onboard | Active release metadata |
 
-Business aliases are maintained separately in [services](../services/README.md).
-Run python3 services/scripts/layout.py --strict from ~/robot to verify them.
+Business files are maintained per service in [services](../services/README.md).
 
 data/maps is the physical directory for OAK and fusion databases. Other entries are access paths. The live files remain at their original locations.
 Use readlink -f before editing; atomic rename over an alias breaks that link.

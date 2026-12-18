@@ -9,7 +9,6 @@ root = Path(__file__).resolve().parents[1]
 names = ['mqtt_agent', 'debug_console', 'sensor_hub', 'tts_http']
 sp.run([sys.executable, 'deploy/manage.py'], cwd=root, check=True)
 sp.run([sys.executable, 'scripts/robot_layout.py', '--strict'], cwd=root, check=True)
-sp.run([sys.executable, "services/scripts/layout.py", "--strict"], cwd=root, check=True)
 for path in ['/usr/local/bin/xdzs-frpc-ctl','/etc/systemd/system/frpc.service']:
     if '/home/jetson/robot/debug_console/' in Path(path).read_text():
         sys.exit('Old FRP path in '+path)

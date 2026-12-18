@@ -36,7 +36,7 @@ from pathlib import Path
 p=Path('venvs')
 if not p.exists():quit()
 assert p.is_dir() and not p.is_symlink()
-for key,d in [('asr','modules/asr'),('depth','robot_ws/src/depth/src/depth_estimation'),('voice_control','modules/voice_control')]:
+for key,d in [('asr','modules/asr'),('depth','robot_ws/src/depth/src/depth_estimation'),('voice_control','services/voice_control')]:
     q=p/key
     if q.is_symlink() and q.samefile(Path(d)/'.venv'):
         q.unlink()

@@ -9,7 +9,7 @@
 | 海康相机 | `hik_camera / hik_camera_node` | Jetson 宿主机 Jazzy | JPEG 预览文件 → `/camera/hik_front/image_raw/compressed` |
 | 单目深度估计 | `depth_estimation / depth_node` | Jetson 宿主机 Jazzy | 相机压缩图 → `/camera/hik_front/depth/image_raw` |
 
-YOLO、ASR、TTS 和语音控制均通过宿主机 HTTP 调用，见[接口说明](../modules/README.md)。
+[YOLO、ASR、TTS](../modules/README.md) 和[语音意图解析](../services/voice_control/README.md)通过宿主机 HTTP 调用。
 
 ## 相机和深度链路
 

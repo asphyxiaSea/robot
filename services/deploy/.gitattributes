@@ -1,2 +1,0 @@
-systemd/*.in -text
-bin/*.sh text eol=lf

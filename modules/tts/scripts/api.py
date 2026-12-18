@@ -15,6 +15,7 @@ lock = Lock()
 
 class Speech(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    speaker: int | None = Field(default=None, ge=0, le=173)
     text: str = Field(min_length=1, max_length=300)
 
 
@@ -26,7 +27,7 @@ def health():
 @app.post("/tts")
 def synthesize(body: Speech):
     with lock:
-        audio = model.generate(body.text)
+        audio = model.generate(body.text, body.speaker)
         wav = BytesIO()
         soundfile.write(wav, audio.samples, audio.sample_rate, format="WAV", subtype="PCM_16")
         return Response(wav.getvalue(), media_type="audio/wav")

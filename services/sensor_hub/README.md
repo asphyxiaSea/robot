@@ -1,6 +1,6 @@
 # sensor_hub · 机载串口 / 传感器常驻枢纽
 
-**造轮子落点**：占住 USB 串口，后台轮询协议，对外只暴露 HTTP JSON。  
+**造轮子落点**：占住 USB 串口，后台轮询协议，对外只暴露 HTTP JSON。
 `debug_web` / 日后 ROS2 调试台做客户端；**不要**再用 AI/SSH 灌脚本当日常收发。
 
 ## 边界
@@ -70,19 +70,15 @@ python3 -m unittest discover -s tests -v
 
 依赖：`python3-serial`（`apt install python3-serial`）。
 
-## 部署（原型机 host）
+## 部署
 
-```powershell
-$env:ROBOT_HOST="192.168.1.176"
-$env:INSTALL_AUTOSTART="1"
-python scripts/deploy/_deploy_sensor_hub.py
-```
+配置文件为 config/config.json，示例见 config/config.example.json。宿主机使用 deploy/ 中的模板和启动脚本运行 xdzs-sensor-hub。
 
-落盘：`/home/jetson/robot/services/sensor_hub`；systemd：`xdzs-sensor-hub`。
+    curl -fsS http://127.0.0.1:18765/health
 
 ## debug_web
 
-开发机设 `SENSOR_HUB_URL=http://192.168.1.176:18765`（默认即此）。  
+开发机设 `SENSOR_HUB_URL=http://192.168.1.176:18765`（默认即此）。
 超声页改打 hub，**不再**每次 SSH 写临时 Modbus 脚本。
 
 ## MQTT Agent（阶段 A）
@@ -118,7 +114,7 @@ python scripts/deploy/_deploy_sensor_hub.py
 | 调试台「调试参数」 | `warnMm` / `stopMm` / `warnScale` / `gateEnabled` / `gateForward` |
 | 平台 API | `GET\|POST …/drivers/ros2/proximity/params`（**先落库**） |
 | MQTT | `cmd/stack` `getProximityParams` / `setProximityParams` |
-| 机载落盘 | `/home/ws/services/mqtt_agent/proximity_params.json`（Agent 启动加载） |
+| 机载落盘 | `/home/ws/services/mqtt_agent/config/proximity_params.json`（Agent 启动加载） |
 | 上线回推 | presence 边沿 online → 平台把库中 JSON 再下发 |
 
 首次无库值时仍可用环境变量默认：`XDZS_PROX_WARN_MM` / `XDZS_PROX_STOP_MM` 等。

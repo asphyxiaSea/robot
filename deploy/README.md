@@ -18,13 +18,12 @@ For a reviewable staging tree use a fresh private path outside the checkout:
     python3 deploy/manage.py --stage "$HOME/robot-stage-$(date +%s)"
 
 Staging does not install, enable or restart services. Never commit rendered
-files. Keep services/deploy/local/device.json private and provision separately per robot.
-services/deploy/device.example.json lists keys only. Values use systemd syntax, including
+files. Keep services/<service>/deploy/device.json private and provision separately per robot.
+services/<service>/deploy/device.example.json lists keys only. Values use systemd syntax, including
 quotes if needed. The comment field is an inactive line and can be "#".
 Keep templates byte-exact including TTS line endings.
 
-Use services/deploy/systemd and services/deploy/bin as the installed baseline. Legacy package
-copies of MQTT and TTS units differ. TTS uses the host ASR virtualenv;
+Use the deploy directory of each service as the installed baseline. TTS uses its own virtualenv;
 sensor hub uses host Python; debug console and MQTT use docker exec.
 Before a maintenance rollout retain a private staged copy of the last
 verified baseline and back up installed units, wrappers and application

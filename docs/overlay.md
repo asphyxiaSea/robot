@@ -24,7 +24,7 @@ and scripts are archived in backups/pre-overlay-src.tar.gz (local only).
 
 systemd xdzs-mqtt-agent and xdzs-debug-console use host wrappers to run
 services/mqtt_agent/agent.py and services/debug_console/server.py in robot_ros_humble.
-xdzs-sensor-hub runs on the host. xdzs-tts-http uses modules/asr/.venv.
+xdzs-sensor-hub runs on the host. xdzs-tts-http uses services/tts_http/.venv.
 Keep these paths stable. xdzs_onboard/current is a container-absolute
 release link. Navigation imports can use current/nav_exec; do not move it.
 MQTT can launch individual nodes separately from robot_bringup.
@@ -54,7 +54,7 @@ Host Jazzy builds use scripts/build_host_vision.sh.
 
 ASR and TTS code lives in modules/asr and modules/tts. Models live in
 data/models/{asr,tts,depth}. Use modules/asr/.venv and robot_ws/src/depth/src/depth_estimation/.venv on Jetson and
-modules/voice_control/.venv on the host. The existing host ASR environment uses
+services/voice_control/.venv on the host. The existing host ASR environment uses
 Python 3.12. Do not source it from the Python 3.10 container.
 
 After updating the host speech unit and restarting old driver processes,

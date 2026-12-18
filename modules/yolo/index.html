@@ -114,7 +114,7 @@ function form(){
  $('selected').textContent=names[k];$('enabled').checked=s.enabled
  $('model').replaceChildren(...panelData.models.map(m=>new Option(m,m)));$('model').value=s.model
  $('conf').value=s.confidence*100;$('conf').oninput();choices(s.classes);button();targets()
- $('hint').textContent=k==='oak'?'XYZ 单位为米，依次向右、向下、向前。启动后等待调用方提交 RGB-D 帧。':'此相机仅输出二维检测结果。停止采集可释放设备。'
+ $('hint').textContent=k==='oak'?'XYZ 单位为米，依次向右、向下、向前。启动后需等待相机初始化，通常约 10–20 秒。':'此相机仅输出二维检测结果。停止采集可释放设备。'
 }
 $('conf').oninput=()=>$('score').textContent=$('conf').value+'%'
 $('model').onchange=()=>choices(null)
