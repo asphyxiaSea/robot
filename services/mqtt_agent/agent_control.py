@@ -2,6 +2,31 @@ import time
 
 
 class ControlMixin:
+    def _gate_peer_acl(self, rel_cmd, action, root, payload, request_id):
+        """单车 agent_token 白名单；先于控制租约。返回 False 表示已拒。"""
+        try:
+            from peer_acl_local import extract_auth_token, get_peer_acl
+        except Exception as e:
+            print("[agent] peer_acl import err:", e)
+            return True
+        acl = get_peer_acl()
+        token = extract_auth_token(root, payload)
+        ok, reason = acl.allow(token, rel_cmd=rel_cmd, action=action)
+        if ok:
+            return True
+        print(
+            "[agent] peer_acl deny rel=%s action=%s reason=%s"
+            % (rel_cmd, action, reason)
+        )
+        self.publish_ack(
+            request_id,
+            False,
+            action or rel_cmd,
+            reason or "auth_token_denied",
+            extra={"peerAclRejected": True, "peerAclMode": acl.mode()},
+        )
+        return False
+
     def _gate_control_lease(self, rel_cmd, action, root, payload, request_id):
         """写通道控制租约门禁；返回 False 表示已拒并 ack，调用方勿再执行。"""
         lease = getattr(self, "_control_lease", None)
@@ -116,11 +141,43 @@ class ControlMixin:
             print("[agent] control event err:", e)
 
     def _handle_control(self, payload, request_id, root):
-        """cmd/control：claimControl / releaseControl / queryControl。"""
+        """cmd/control：claim/release/query + registerPeer/listPeers/queryPeerAcl。"""
         action = (
             str(payload.get("action") or "").strip()
             or str(root.get("event") or "").replace("control.", "").strip()
         )
+        # —— peer ACL 管理（绑定登记不要求已在名单）——
+        if action in ("registerPeer", "listPeers", "queryPeerAcl"):
+            try:
+                from peer_acl_local import extract_auth_token, get_peer_acl
+            except Exception as e:
+                self.publish_ack(request_id, False, action, str(e))
+                return
+            acl = get_peer_acl()
+            if action in ("listPeers", "queryPeerAcl"):
+                # 名单明文仅调试台；MQTT 只回摘要
+                self.publish_ack(
+                    request_id, True, action, "ok", extra=acl.snapshot(include_tokens=False)
+                )
+                return
+            # registerPeer
+            token = extract_auth_token(root, payload) or str(
+                payload.get("token") or ""
+            ).strip()
+            label = str(payload.get("label") or "").strip()
+            bind_code = str(
+                payload.get("bindCode") or payload.get("bind_code") or ""
+            ).strip()
+            ok, msg = acl.register_peer(token, label=label, bind_code=bind_code)
+            self.publish_ack(
+                request_id,
+                ok,
+                "registerPeer",
+                msg,
+                extra=acl.snapshot(include_tokens=False),
+            )
+            return
+
         try:
             from control_lease_local import extract_service_id
         except Exception as e:
@@ -151,6 +208,7 @@ class ControlMixin:
             )
             return
         if action in ("claimControl", "claim"):
+            # ACL 已在入口闸过
             allowed, info = lease.ensure(sid, bypass=False, pin=False)
             preempted_from = (info or {}).get("preempted_from") or ""
             if preempted_from:

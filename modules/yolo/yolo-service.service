@@ -1,0 +1,14 @@
+[Unit]
+Description=Local YOLO detection API
+
+[Service]
+WorkingDirectory=%h/robot/modules/yolo
+Environment=OPENCV_IO_MAX_IMAGE_PIXELS=16777216
+Environment=PYTHONPATH=%h/robot/modules/yolo/trt/usr/lib/python3.12/dist-packages:%h/robot/modules/yolo/trt/usr/lib/python3/dist-packages
+Environment=LD_LIBRARY_PATH=%h/robot/modules/yolo/trt/usr/lib/aarch64-linux-gnu:%h/robot/modules/yolo/trt/usr/local/cuda-13.2/targets/sbsa-linux/lib
+ExecStart=%h/robot/modules/yolo/.venv/bin/python -m uvicorn main:app --host 0.0.0.0 --port 19463 --limit-concurrency 12 --no-access-log
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

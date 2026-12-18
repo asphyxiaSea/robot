@@ -9,6 +9,28 @@
 - `docs/archive/2026-12-10-obsolete/ROS2机载MQTT-M{1–3}实现切片.md`
 - `docs/archive/2026-12-10-obsolete/ROS2机载摄像头推流-M1实现切片.md`
 
+## 目录（与机载 `services/mqtt_agent` 对齐）
+
+机载落点：`/home/jetson/robot/services/mqtt_agent`（容器 `/home/ws/services/mqtt_agent`）。  
+`agent.py` 为入口；业务按 mixin 拆分，**部署须整目录**（只推 `agent.py` 会 ImportError）：
+
+| 文件 | 职责 |
+|---|---|
+| `agent.py` | 连接、共享状态、消息分发、启动 |
+| `agent_shared.py` | 公共常量 |
+| `agent_control.py` | 控制权租约 |
+| `agent_motion.py` | cmd_vel / 看门狗 / 急停 |
+| `agent_navigation.py` | 导航 / 巡航 / 对接 |
+| `agent_mapping.py` | 建图与预览 |
+| `agent_stack.py` | ROS 栈启停 |
+| `agent_health.py` | 健康上报与恢复 |
+| `agent_rosbridge.py` | rosbridge 订阅 |
+| `agent_hardware.py` | 云台 / 升降 / 灯 |
+| `agent_voice.py` | TTS |
+| `agent_vision.py` | 相机 / 推流 |
+| `agent_upgrade.py` | OTA |
+| `nav_exec/` | 单点 / 巡航 / 对接执行层 |
+
 ## 安装
 
 ```bash

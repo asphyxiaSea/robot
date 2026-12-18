@@ -292,7 +292,14 @@ class MqttAgent(
 
     def on_connect(self, client, userdata, flags, rc):
         print("[agent] MQTT connected rc=%s broker=%s:%s" % (rc, self.host, self.port))
-        online = self.envelope("runtime", "presence.updated", {"status": "online", "presence": "online"})
+        presence_body = {"status": "online", "presence": "online"}
+        try:
+            import lan_host_local
+
+            lan_host_local.enrich_payload(presence_body)
+        except Exception as e:
+            print("[agent] lanIp enrich err:", e)
+        online = self.envelope("runtime", "presence.updated", presence_body)
         self.publish("presence", online, qos=1, retain=True)
         # M2：订下行
         client.subscribe(self.topic("cmd/motion"), qos=0)
@@ -352,10 +359,15 @@ class MqttAgent(
             if "." in ev:
                 action = ev.split(".", 1)[-1].strip()
 
+        # 先单车 agent_token ACL（含 cmd/control；registerPeer/急停在 allow 内 bypass）
+        if not self._gate_peer_acl(rel_cmd, action, root, payload, request_id):
+            return
+
         if rel_cmd == "cmd/control":
             self._handle_control(payload, request_id, root)
             return
 
+        # 再控制租约
         if not self._gate_control_lease(rel_cmd, action, root, payload, request_id):
             return
 

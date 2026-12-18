@@ -254,6 +254,20 @@ class HealthMixin:
                 health.update(self._control_lease.snapshot_for_health())
         except Exception:
             pass
+        try:
+            import lan_host_local
+
+            lan_host_local.enrich_payload(health)
+        except Exception:
+            pass
+        try:
+            from peer_acl_local import get_peer_acl
+
+            snap = get_peer_acl().snapshot(include_tokens=False)
+            health["peerAclMode"] = snap.get("mode") or "open"
+            health["peerCount"] = int(snap.get("peerCount") or 0)
+        except Exception:
+            pass
         return health
 
     def _on_mapping_status_changed(self, status, label, detail):
@@ -414,6 +428,79 @@ class HealthMixin:
         except Exception as e:
             print("[agent] ops publish err:", e)
 
+    def _publish_voice_audio_event(self, params):
+        """机载语音偏好变更 → event/voiceAudio（平台落库，双向同步）。"""
+        try:
+            import time as _time
+
+            src = params if isinstance(params, dict) else {}
+            body = src.get("params") if isinstance(src.get("params"), dict) else src
+            keys = (
+                "captureSource",
+                "digitalGain",
+                "micCapturePct",
+                "ttsVolume",
+                "ttsSpeaker",
+                "liveAsrEnabled",
+                "voiceControlEnabled",
+                "wakeWord",
+                "wakeAliases",
+                "wakeSessionSec",
+                "micDenoiseEnabled",
+                "micDenoiseStrength",
+                "intentBackend",
+                "ollamaModel",
+                "ollamaUrl",
+                "ollamaTimeoutSec",
+            )
+            payload = {k: body.get(k) for k in keys if k in body}
+            if not payload:
+                return
+            payload["tsMs"] = int(_time.time() * 1000)
+            self.publish(
+                "event/voiceAudio",
+                self.envelope("event", "voiceAudio.updated", payload),
+                qos=1,
+            )
+        except Exception as e:
+            print("[agent] voiceAudio event err:", e)
+
+    def _poll_voice_audio_changed(self):
+        """轮询 :8020 待同步快照（调试台直写 :8020 不经 MQTT set 时）。"""
+        try:
+            import json as _json
+            import os
+            import urllib.request
+
+            hosts = []
+            env_h = (os.environ.get("XDZS_TTS_HOST") or "").strip()
+            if env_h:
+                hosts.append(env_h)
+            hosts.extend(["127.0.0.1", "172.17.0.1"])
+            last_seq = int(getattr(self, "_voice_audio_notify_seq", 0) or 0)
+            for host in hosts:
+                try:
+                    url = (
+                        "http://%s:8020/robot_platform/tts/voice-audio/changed?since=%s"
+                        % (host, last_seq)
+                    )
+                    with urllib.request.urlopen(url, timeout=2.5) as resp:
+                        raw = resp.read(4096) or b"{}"
+                    data = _json.loads(raw.decode("utf-8", "replace") or "{}")
+                    if not isinstance(data, dict):
+                        return
+                    if not data.get("changed"):
+                        if data.get("seq") is not None:
+                            self._voice_audio_notify_seq = int(data.get("seq") or last_seq)
+                        return
+                    self._voice_audio_notify_seq = int(data.get("seq") or last_seq)
+                    self._publish_voice_audio_event(data.get("params") or {})
+                    return
+                except Exception:
+                    continue
+        except Exception as e:
+            print("[agent] voiceAudio poll err:", e)
+
     def _publish_health(self):
         try:
             health = self.build_health_snapshot()
@@ -468,5 +555,9 @@ class HealthMixin:
                 self._sync_mapping_live_from_process()
             except Exception as e:
                 print("[agent] mapping live sync err:", e)
+            try:
+                self._poll_voice_audio_changed()
+            except Exception as e:
+                print("[agent] voiceAudio poll loop err:", e)
             self._publish_health()
             self._stop.wait(max(2.0, float(self.health_period or 10.0)))

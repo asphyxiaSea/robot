@@ -152,6 +152,13 @@ class StackMixin:
                     )
                     if ok:
                         try:
+                            # 双向同步：机载已生效 → 上行平台落库
+                            self._publish_voice_audio_event(
+                                body if isinstance(body, dict) else {}
+                            )
+                        except Exception:
+                            pass
+                        try:
                             self._publish_health()
                         except Exception:
                             pass

@@ -1,2 +1,5 @@
 sherpa-onnx==2.0.3
 soundfile==0.14.0
+
+fastapi==0.168.1
+uvicorn==0.58.0

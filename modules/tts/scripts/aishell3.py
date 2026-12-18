@@ -1,4 +1,4 @@
-"""Shared AISHELL3 model loader for the CLI and ROS 2 node."""
+"""Shared AISHELL3 model loader for the CLI and HTTP service."""
 
 from pathlib import Path
 

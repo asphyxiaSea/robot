@@ -12,14 +12,14 @@ to use the original stack on the next start. Existing systemd services are uncha
 The container mounts ~/robot at /home/ws. Manual mapping now defaults to the overlay.
 services/ and third_party/waveshare/ are physical directories. The vendor workspace,
 IMU and lidar require existing installs and are not rebuilt here. Git excludes
-vendor files. Back these up separately. robot_ws/src groups seven existing
+vendor files. Back these up separately. robot_ws/src groups four existing
 source trees plus robot_bringup. Edit shared child launch files in place and
 rebuild after edits. The two top-level launch files are independent.
 Building a package does not activate it. The lidar YAML still lives in third_party/lidar.
 
 ## Source migration and service ownership
 
-Seven package trees now live in robot_ws/src/<group>/src. Old source links were retired. Keep modules/tts/scripts for aishell3.py. Pre-migration source
+Camera, depth, OAK and SLAM live under robot_ws/src alongside robot_bringup. See [module services](../modules/README.md) for YOLO and speech. Pre-migration source
 and scripts are archived in backups/pre-overlay-src.tar.gz (local only).
 
 systemd xdzs-mqtt-agent and xdzs-debug-console use host wrappers to run
@@ -54,7 +54,7 @@ Host Jazzy builds use scripts/build_host_vision.sh.
 
 ASR and TTS code lives in modules/asr and modules/tts. Models live in
 data/models/{asr,tts,depth}. Use modules/asr/.venv and robot_ws/src/depth/src/depth_estimation/.venv on Jetson and
-modules/voice_control/.venv inside Humble. The existing host ASR environment uses
+modules/voice_control/.venv on the host. The existing host ASR environment uses
 Python 3.12. Do not source it from the Python 3.10 container.
 
 After updating the host speech unit and restarting old driver processes,

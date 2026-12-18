@@ -1,0 +1,14 @@
+[Unit]
+Description=YOLO camera %i
+After=yolo-service.service
+Wants=yolo-service.service
+
+[Service]
+WorkingDirectory=%h/robot/modules/yolo
+Environment=OPENCV_IO_MAX_IMAGE_PIXELS=16777216
+ExecStart=/bin/bash start-camera.sh %i
+KillSignal=SIGINT
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=8
+

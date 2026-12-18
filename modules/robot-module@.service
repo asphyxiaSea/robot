@@ -1,0 +1,15 @@
+[Unit]
+Description=Robot speech module %i
+StartLimitIntervalSec=60
+StartLimitBurst=4
+
+[Service]
+WorkingDirectory=%h/robot/modules
+ExecStart=/bin/bash service.sh %i
+KillSignal=SIGINT
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

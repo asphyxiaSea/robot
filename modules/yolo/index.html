@@ -1,0 +1,143 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>视域 · Jetson 视觉管理</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0a1018;color:#e8edf5;font:14px system-ui,"Microsoft Yahei";--c:#51e2c0;--line:#263443;--mut:#9baec2}header,.row,.bar,footer{display:flex;align-items:center;gap:14px}header{height:68px;padding:0 2vw;border-bottom:1px solid var(--line);background:#101822}b{font-weight:600}header b{font-size:19px}small,.mut,footer{color:var(--mut);font-size:12px}em{color:var(--c);font-style:normal}i{font-style:normal} .push{margin-left:auto}svg{color:var(--c)}button,select,input{font:inherit;color:inherit;accent-color:var(--c)}button,select{border:1px solid #354659;border-radius:7px;background:#1c2938;padding:8px 12px;cursor:pointer}button:hover{border-color:var(--c)}button:disabled{opacity:.5}a{color:#b8c8da;text-decoration:none}.mono,output,footer,time{font-family:Consolas,monospace;font-variant-numeric:tabular-nums}main{padding:18px 2vw;display:grid;grid-template-columns:minmax(0,1fr) 302px;gap:18px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;min-width:0}.bar{height:42px;padding:0 13px;font-size:14px}.bar small{letter-spacing:1px}article,aside{background:#121c28;border:1px solid var(--line);border-radius:11px;overflow:hidden;min-width:0}article{cursor:pointer}article.on{border-color:var(--c);box-shadow:0 0 0 1px #51e2c033}canvas{display:block;width:100%;height:clamp(200px,calc(50vh - 160px),42vw);background:#060a10}#cloud{cursor:grab;touch-action:none}footer{height:34px;justify-content:space-between;padding:0 13px}.bar button{padding:2px 7px;background:none;font-size:15px}.title{margin:0 0 14px;height:32px}.title b{font-size:19px}aside{padding:17px;align-self:start}h3{margin:0;font-size:16px}label{display:block;margin-top:17px;font-size:13px;color:#b9c9dc}select,input[type=range]{width:100%;margin-top:9px}select{color:#eff5ff}#classes{height:94px;overflow:auto;display:grid;grid-template-columns:1fr 1fr;margin:9px 0;scrollbar-color:#41576b transparent}#classes label{margin:3px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}hr{border:0;border-top:1px solid var(--line);margin:16px 0}.primary{background:var(--c);color:#082b26;font-weight:650;flex:1}.link{border:0;padding:0;color:var(--c);font-size:12px;background:none}.actions{gap:8px;margin-top:14px}#targets{max-height:160px;overflow:auto}#targets div{padding:9px 0;border-bottom:1px solid var(--line);font-size:13px}#targets small{display:block;margin-top:5px;color:var(--c)}#toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);padding:12px 22px;border-radius:8px;background:#e3f5fa;color:#132838;z-index:5}article:fullscreen{display:flex;flex-direction:column}article:fullscreen canvas{flex:1;min-height:0}.state{font-size:12px;color:#9aadc1}.fresh{color:var(--c)}@media(max-width:1050px){main{grid-template-columns:1fr}aside{width:100%}canvas{height:27vw}}@media(max-width:700px){.grid{grid-template-columns:1fr}canvas{height:56vw}.wide{display:none}header b{font-size:16px}.title b{font-size:16px}header{gap:8px}main{padding:12px}.row{gap:8px}}
+</style>
+<header><svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M3 12V4H12 M20 4H29V12 M29 20V28H20 M12 28H3V20"/><circle cx="16" cy="16" r="6"/><path d="M14 16H18"/></svg><b>视域 · 视觉管理</b><small class="wide">JETSON AGX ORIN</small><span class="push mono" id="engine"></span><span class="mono" id="gpu"></span><time class="wide" id="clock"></time><a href="/docs" target="_blank">API ↗</a></header>
+<main><section><div class="row title"><b>实时监控</b><em id="online">连接中</em><span class="push"></span><label style="margin:0"><input id="boxes" type="checkbox" checked> 检测框</label><label style="margin:0"><input id="coords" type="checkbox" checked> 三维坐标</label></div><div class="grid" id="grid"></div></section>
+<aside><div class="row"><h3 id="selected">OAK-D-Lite</h3><button id="toggle" class="push">采集</button></div><hr>
+<div class="row"><b>识别设置</b><label class="push" style="margin-top:0"><input type="checkbox" id="enabled"> 连续识别</label></div>
+<label>推理模型<select id="model"></select></label>
+<label>置信度阈值 <output style="float:right;color:var(--c)" id="score"></output><input type="range" id="conf" min="1" max="100"></label>
+<div class="row" style="margin-top:12px"><span>目标类别</span><button class="push link" id="all">全选</button><button class="link" id="none">清空</button></div><div id="classes"></div>
+<div class="row actions"><button id="save" class="primary">应用设置</button><button id="reset">恢复默认</button></div>
+<hr><div class="row"><b>当前目标</b><em class="push" id="count"></em></div><div id="targets"></div>
+<p class="mut" id="hint"></p></aside></main><div hidden id="toast"></div>
+<script>
+const $=id=>document.getElementById(id),keys=['oak','hik','usb'],names={oak:'OAK-D-Lite',hik:'海康工业相机',usb:'Xitech USB',cloud:'空间点云'},frames={},rates={},colors=['#4ff4bd','#ffcf61','#6dcaff','#ffa399']
+let selectedKey='oak',panelData,points=[],yaw=-.16,pitch=.18,zoom=1,timer
+function notify(t){$('toast').textContent=t;$('toast').hidden=false;clearTimeout(timer);timer=setTimeout(()=>$('toast').hidden=true,3500)}
+async function api(path,options){const r=await fetch(path,{cache:'no-store',...options});if(!r.ok)throw Error(r.status===403?'当前地址没有预览权限':'请求失败 '+r.status);return r.status===204?null:r.json()}
+for(const [i,k] of [...keys,'cloud'].entries()){
+ const el=document.createElement('article');el.id='card'+k
+ el.innerHTML='<div class="bar"><small>0'+(i+1)+'</small><b>'+names[k]+'</b><span class="push state" id="s'+k+'"></span>'+(i==3?'<button title="复位视角" id="home">↺</button>':'')+'<button title="全屏" class="expand">⛶</button></div><canvas id="'+k+'"></canvas><footer><span id="info'+k+'"></span><span id="ms'+k+'"></span></footer>'
+ $('grid').append(el)
+ el.querySelector('.expand').onclick=e=>{e.stopPropagation();document.fullscreenElement?document.exitFullscreen():el.requestFullscreen()}
+ el.onclick=()=>{if(i!=3&&panelData&&selectedKey!==k){selectedKey=k;form()}}
+}
+function ctx(k){
+ let c=$(k),w=c.clientWidth,h=c.clientHeight,d=Math.min(2,devicePixelRatio)
+ if(c.width!==Math.round(w*d)||c.height!==Math.round(h*d)){c.width=Math.round(w*d);c.height=Math.round(h*d)}
+ let g=c.getContext('2d');g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,w,h);g.font='12px system-ui';g.fillStyle='#9baec2';return [g,w,h]
+}
+function xyz(d){return d.xyz_m?d.xyz_m.map(v=>v.toFixed(2)).join('  ')+' m':'深度无效'}
+function draw(k){
+ const [g,w,h]=ctx(k),f=frames[k],r=f?.result
+ let s=$('s'+k);s.className='state'+(r?' fresh':'')
+ s.textContent=r?'● 在线':panelData?.units[k]==='inactive'?'已停止':panelData?.settings[k]?.enabled===false?'已暂停':'等待数据'
+ if(!r){g.textAlign='center';g.fillText(s.textContent,w/2,h/2);$('info'+k).textContent='—';$('ms'+k).textContent='';return}
+ g.textAlign='left'
+ const a=Math.min(w/r.width,h/r.height),x=(w-a*r.width)/2,y=(h-a*r.height)/2
+ g.drawImage(f.image,x,y,r.width*a,r.height*a)
+ if($('boxes').checked)for(let [i,d] of r.detections.entries()){
+ let [l,t,b,u]=d.bbox.map((v,j)=>v*a+(j%2?y:x)),color=colors[i%4]
+ g.strokeStyle=color;g.lineWidth=1.6;g.strokeRect(l,t,b-l,u-t)
+ let str=d.label+' '+Math.round(d.confidence*100)+'%',tw=g.measureText(str).width+10,tx=Math.min(w-tw,l),ty=t>=20?t-19:t
+ g.fillStyle=color;g.fillRect(tx,ty,tw,19);g.fillStyle='#071521';g.fillText(str,tx+5,ty+14)
+ if(d.xyz_m&&$('coords').checked){let z=xyz(d),len=g.measureText(z).width+8,L=Math.min(w-len,l),T=Math.max(0,u-19);g.fillStyle='#08111de0';g.fillRect(L,T,len,19);g.fillStyle=color;g.fillText(z,L+4,T+14)}
+ }
+ $('info'+k).textContent=r.width+' × '+r.height+'  ·  '+r.detections.length+' 目标'
+ $('ms'+k).textContent=(rates[k]?.fps||'—')+' FPS  ·  '+r.inference_ms.toFixed(1)+' ms'
+}
+
+function cloud(){
+ const [g,w,h]=ctx('cloud'),scale=Math.min(w,h)*zoom*.52
+ function project(x,y,z){
+ let a=x*Math.cos(yaw)+(z-1)*Math.sin(yaw),b=(z-1)*Math.cos(yaw)-x*Math.sin(yaw)
+ let c=y*Math.cos(pitch)-b*Math.sin(pitch),d=b*Math.cos(pitch)+y*Math.sin(pitch)+1.5
+ return d<.12?[-100,-100]:[w/2+scale*a/d,h/2+scale*c/d]
+ }
+ g.strokeStyle='#1d3041';g.beginPath()
+ for(let i=-6;i<=6;i++){g.moveTo(...project(i*.5,.65,0));g.lineTo(...project(i*.5,.65,6));g.moveTo(...project(-3,.65,i*.5+3));g.lineTo(...project(3,.65,i*.5+3))}g.stroke()
+ for(let i=0;i<points.length;i+=6){
+ const [x,y]=project(points[i],points[i+1],points[i+2])
+ if(x>0&&x<w&&y>0&&y<h){g.fillStyle='rgb('+points[i+3]+','+points[i+4]+','+points[i+5]+')';g.fillRect(x,y,2.7,2.7)}
+ }
+ for(let [i,d] of (frames.oak?.result.detections||[]).entries())if(d.xyz_m){
+ let [x,y]=project(...d.xyz_m);g.fillStyle=g.strokeStyle=colors[i%4];g.beginPath();g.arc(x,y,6,0,7);g.stroke();g.fillText(d.label+' '+d.xyz_m[2].toFixed(2)+' m',x+9,y)
+ }
+ $('scloud').textContent='OAK · '+Math.round((frames.oak?.result.depth_valid_fraction||0)*100)+'% 有效深度'
+ $('infocloud').textContent=points.length/6+' 点 · 相机坐标系';$('mscloud').textContent='拖动旋转 / 滚轮缩放'
+}
+let drag
+$('cloud').onpointerdown=e=>{drag=[e.clientX,e.clientY];e.target.setPointerCapture(e.pointerId)}
+$('cloud').onpointermove=e=>{if(drag){yaw+=(e.clientX-drag[0])*.008;pitch=Math.max(-1.4,Math.min(1.4,pitch+(e.clientY-drag[1])*.008));drag=[e.clientX,e.clientY];cloud()}}
+$('cloud').onlostpointercapture=()=>drag=null
+$('cloud').onwheel=e=>{e.preventDefault();zoom=Math.min(6,Math.max(.3,zoom*Math.exp(-e.deltaY*.001)));cloud()}
+$('home').onclick=()=>{yaw=-.16;pitch=.18;zoom=1;cloud()}
+function targets(){
+ const r=frames[selectedKey]?.result
+ $('count').textContent=r?.detections.length??'—'
+ $('targets').replaceChildren()
+ for(let d of r?.detections||[]){
+ let el=document.createElement('div');el.textContent=d.label+'   '+(d.confidence*100).toFixed(1)+'%'
+ let s=document.createElement('small');s.textContent=selectedKey==='oak'?xyz(d):'中心像素  '+[0,1].map(j=>Math.round((d.bbox[j]+d.bbox[j+2])/2)).join(', ');el.append(s);$('targets').append(el)}
+ if(!r?.detections.length)$('targets').textContent=r?'当前未检测到目标':'暂无数据'
+}
+async function poll(k){
+ if(!document.hidden)try{
+ let f=await api('/live/'+k,{signal:AbortSignal.timeout(3000)})
+ if(f){
+ let prev=rates[k],r=f.result,now=performance.now()
+ if(!prev||r.frame_id<prev.id)rates[k]={id:r.frame_id,t:now}
+ else if(now-prev.t>1800)rates[k]={id:r.frame_id,t:now,fps:((r.frame_id-prev.id)*1000/(now-prev.t)).toFixed(1)}
+ f.image=new Image();f.image.src='data:image/jpeg;base64,'+f.jpg;await f.image.decode()
+ if(k==='oak')points=new Float32Array(Uint8Array.from(atob(f.points),c=>c.charCodeAt(0)).buffer)
+ }
+ frames[k]=f
+ }catch{frames[k]=null}
+ if(!frames[k]){delete rates[k];if(k==='oak')points=[]}
+ draw(k);if(k==='oak')cloud();if(k===selectedKey)targets()
+ $('online').textContent=keys.filter(k=>frames[k]).length+' / 3 在线'
+ setTimeout(()=>poll(k),document.hidden?1200:220)
+}
+function choices(ids){
+ $('classes').replaceChildren()
+ const labels=panelData.labels[$('model').value]
+ if(!labels){$('classes').textContent='首次应用后可选择类别';return}
+ for(const [id,name] of Object.entries(labels)){
+ let el=document.createElement('label'),box=document.createElement('input');box.type='checkbox';box.value=id;box.checked=ids===null||ids.includes(+id);el.append(box,name);el.title=name;$('classes').append(el)
+ }
+}
+function form(){
+ const k=selectedKey,s=panelData.settings[k]
+ keys.forEach(id=>$('card'+id).classList.toggle('on',id===k))
+ $('selected').textContent=names[k];$('enabled').checked=s.enabled
+ $('model').replaceChildren(...panelData.models.map(m=>new Option(m,m)));$('model').value=s.model
+ $('conf').value=s.confidence*100;$('conf').oninput();choices(s.classes);button();targets()
+ $('hint').textContent=k==='oak'?'XYZ 单位为米，依次向右、向下、向前。启动后等待调用方提交 RGB-D 帧。':'此相机仅输出二维检测结果。停止采集可释放设备。'
+}
+$('conf').oninput=()=>$('score').textContent=$('conf').value+'%'
+$('model').onchange=()=>choices(null)
+for(let id of ['all','none'])$(id).onclick=()=>document.querySelectorAll('#classes input').forEach(el=>el.checked=id==='all')
+function button(){$('toggle').textContent=panelData.units[selectedKey]==='inactive'?'启动采集':'停止采集'}
+async function refresh(force=false){
+ const first=!panelData;panelData=await api('/panel')
+ $('gpu').textContent='GPU '+(panelData.gpu??'—')+'%'
+ $('engine').textContent=Object.values(panelData.backend).join(' / ')
+ if(first||force)form();else button()
+}
+async function perform(btn,path,opts){
+ btn.disabled=true
+ try{await api(path,opts);await refresh(true);notify('操作成功')}catch(e){notify(e.message)}finally{btn.disabled=false}
+}
+$('toggle').onclick=()=>perform($('toggle'),'/capture/'+selectedKey+'/'+(panelData.units[selectedKey]==='inactive'?'start':'stop'),{method:'POST',headers:{'X-Vision':'1'}})
+$('save').onclick=()=>{
+ let boxes=[...document.querySelectorAll('#classes input')],ids=boxes.filter(b=>b.checked).map(b=>+b.value)
+ if(boxes.length&&!ids.length)return notify('请至少选择一个类别')
+ perform($('save'),'/config/'+selectedKey,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:$('model').value,classes:ids.length===boxes.length?null:ids,enabled:$('enabled').checked,confidence:$('conf').value/100})})
+}
+$('reset').onclick=()=>perform($('reset'),'/config/'+selectedKey,{method:'DELETE'})
+setInterval(()=>$('clock').textContent=new Date().toLocaleTimeString('zh-CN',{hour12:false}),1000)
+refresh().catch(e=>notify(e.message));setInterval(()=>{if(!document.hidden)refresh().catch(e=>notify(e.message))},3000)
+keys.forEach(poll)
+</script></html>

@@ -6,7 +6,7 @@
   GET  /healthz
   POST /robot_platform/tts/play  body {"text":"...","volume":0~2}（>1 为软件放大）
 
-引擎：机上已有 AISHELL3（modules/tts + modules/asr/.venv），经 HTTP 暴露，
+引擎：机上已有 AISHELL3（tts_ws + asr_ws/.venv），经 HTTP 暴露，
 不走 ROS /tts/* 话题，避免双栈替换主路径。
 """
 from __future__ import annotations
@@ -23,11 +23,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(os.environ.get("XDZS_TTS_ROOT", "/home/jetson/robot")).expanduser()
-TTS_WS = ROOT / "modules" / "tts"
+TTS_WS = ROOT / "tts_ws"
 VENV_PY = Path(
     os.environ.get(
         "XDZS_TTS_PYTHON",
-        str(ROOT / "modules" / "asr" / ".venv" / "bin" / "python"),
+        str(ROOT / "asr_ws" / ".venv" / "bin" / "python"),
     )
 )
 PORT = int(os.environ.get("XDZS_TTS_PORT", "8020"))
@@ -102,7 +102,7 @@ def _load_tts():
             sys.path.insert(0, scripts)
         from aishell3 import Aishell3, MODEL_NAME  # type: ignore
 
-        model_dir = ROOT / "data" / "models" / "tts" / MODEL_NAME
+        model_dir = TTS_WS / "models" / MODEL_NAME
         _tts = Aishell3(model_dir, speaker=SPEAKER)
         return _tts
     except Exception as exc:
@@ -224,7 +224,7 @@ def _asr_script() -> Path:
 
 
 def _asr_python() -> str:
-    """优先专用 ASR 解释器，否则与 TTS 同 venv（modules/asr/.venv）。"""
+    """优先专用 ASR 解释器，否则与 TTS 同 venv（asr_ws/.venv）。"""
     return (
         os.environ.get("XDZS_ASR_PYTHON")
         or os.environ.get("XDZS_TTS_PYTHON")
@@ -240,7 +240,7 @@ def _asr_probe() -> dict:
     if not script.is_file():
         out["asrHint"] = "缺少 asr_infer.py"
         return out
-    model = Path(os.environ.get("XDZS_TTS_ROOT") or "/home/jetson/robot") / "data" / "models" / "asr" / "sensevoice" / "model.int8.onnx"
+    model = Path(os.environ.get("XDZS_TTS_ROOT") or "/home/jetson/robot") / "asr_ws" / "models" / "sensevoice" / "model.int8.onnx"
     try:
         r = subprocess.run(
             [py, "-c", "import sherpa_onnx, soundfile; print('ok')"],
@@ -408,6 +408,64 @@ def set_mic_source(source_id: str, persist_prefs: bool = True) -> dict:
     return out
 
 
+# 机载改参后待 Agent 上行 event/voiceAudio（跨进程：调试台→:8020→Agent 轮询）
+_voice_audio_changed_lock = threading.Lock()
+_voice_audio_changed_seq = 0
+_voice_audio_changed_snap = None  # type: ignore
+
+
+def _mark_voice_audio_changed(snap: dict) -> None:
+    """落盘成功后挂待同步快照，供 Agent 拉走并上行平台落库。"""
+    global _voice_audio_changed_seq, _voice_audio_changed_snap
+    if not isinstance(snap, dict):
+        return
+    # 只带偏好字段，去掉 liveAsr/micSources 等大块
+    keys = (
+        "captureSource",
+        "digitalGain",
+        "micCapturePct",
+        "ttsVolume",
+        "ttsSpeaker",
+        "liveAsrEnabled",
+        "voiceControlEnabled",
+        "wakeWord",
+        "wakeAliases",
+        "wakeSessionSec",
+        "micDenoiseEnabled",
+        "micDenoiseStrength",
+        "intentBackend",
+        "ollamaModel",
+        "ollamaUrl",
+        "ollamaTimeoutSec",
+    )
+    body = {k: snap.get(k) for k in keys if k in snap}
+    with _voice_audio_changed_lock:
+        _voice_audio_changed_seq += 1
+        _voice_audio_changed_snap = {
+            "seq": _voice_audio_changed_seq,
+            "tsMs": int(time.time() * 1000),
+            "params": body,
+        }
+
+
+def take_voice_audio_changed(since_seq: int = 0) -> dict:
+    """Agent 轮询：有更新则返回快照并清除；无则 changed=false。"""
+    global _voice_audio_changed_snap
+    with _voice_audio_changed_lock:
+        cur = _voice_audio_changed_snap
+        if not cur or int(cur.get("seq") or 0) <= int(since_seq or 0):
+            return {"ok": True, "changed": False, "seq": int(since_seq or 0)}
+        out = {
+            "ok": True,
+            "changed": True,
+            "seq": cur.get("seq"),
+            "tsMs": cur.get("tsMs"),
+            "params": cur.get("params") or {},
+        }
+        _voice_audio_changed_snap = None
+        return out
+
+
 def apply_voice_audio_params(payload=None, persist=True) -> dict:
     """应用语音/音频偏好：采集源 + 增益 + 语音控制/常听开关。"""
     try:
@@ -440,6 +498,12 @@ def apply_voice_audio_params(payload=None, persist=True) -> dict:
     snap["ok"] = True
     snap["liveAsr"] = live
     snap["micSources"] = list_mic_sources()
+    # 落盘成功 → 挂变更，供 Agent 上行平台双向同步
+    if persist:
+        try:
+            _mark_voice_audio_changed(snap)
+        except Exception:
+            pass
     return snap
 
 
@@ -618,9 +682,18 @@ def _play_wav_alsa(
 def _play_wav_p4(path: Path, volume: float) -> dict:
     """经串口把 PCM 交给 ESP32-P4（ES8311/扩展卡）。"""
     bridge_dir = Path(__file__).resolve().parent.parent / "p4_tts_bridge"
-    # 安装后常见：/home/jetson/robot/services/tts_http 旁无 p4_tts_bridge，允许 env 指定
-    alt = Path(os.environ.get("XDZS_P4_BRIDGE_DIR") or "/home/jetson/robot/services/p4_tts_bridge")
-    for d in (bridge_dir, alt, Path("/home/jetson/robot/services/tts_http/p4_tts_bridge")):
+    # 安装后常见：services/tts_http 旁无 p4_tts_bridge，允许 env 指定
+    alt = Path(
+        os.environ.get("XDZS_P4_BRIDGE_DIR")
+        or "/home/jetson/robot/services/p4_tts_bridge"
+    )
+    for d in (
+        bridge_dir,
+        alt,
+        Path("/home/jetson/robot/services/p4_tts_bridge"),
+        Path("/home/jetson/robot/services/tts_http/p4_tts_bridge"),
+        Path("/home/jetson/robot/p4_tts_bridge"),  # 旧布局兼容
+    ):
         sink_py = d / "jetson_sink.py"
         if sink_py.is_file():
             if str(d) not in sys.path:
@@ -1052,6 +1125,22 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(503, {"ok": False, "error": str(exc)[:200]})
             return
         if path in (
+            "/robot_platform/tts/voice-audio/changed",
+            "/voice-audio/changed",
+        ):
+            # Agent 轮询机载改参 → 上行 event/voiceAudio
+            since = 0
+            try:
+                if "?" in self.path:
+                    from urllib.parse import parse_qs, urlparse
+
+                    q = parse_qs(urlparse(self.path).query or "")
+                    since = int((q.get("since") or ["0"])[0] or 0)
+            except Exception:
+                since = 0
+            self._send(200, take_voice_audio_changed(since))
+            return
+        if path in (
             "/robot_platform/tts/live-asr",
             "/robot_platform/tts/live-asr/status",
             "/live-asr",
@@ -1312,7 +1401,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     try:
         _load_tts()
-        print("[tts-http] AISHELL3 loaded from %s" % (ROOT / "data" / "models" / "tts"), flush=True)
+        print("[tts-http] AISHELL3 loaded from %s" % (TTS_WS / "models"), flush=True)
     except Exception:
         print("[tts-http] warn: model preload failed:\n%s" % traceback.format_exc(), flush=True)
     try:

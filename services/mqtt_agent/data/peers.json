@@ -1,0 +1,14 @@
+{
+  "mode": "allowlist",
+  "peers": [
+    {
+      "token": "dafd05fc56d527bd6d661f7c37323659",
+      "label": "platform",
+      "enabled": true,
+      "createdAt": 1797577684566
+    }
+  ],
+  "bindCode": "",
+  "bindCodeUntil": 0,
+  "updatedAt": 1797577684566
+}
