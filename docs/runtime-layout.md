@@ -13,16 +13,14 @@ Run without flags to inspect a partially provisioned device.
 
 | Location | Contents |
 | --- | --- |
-| config/agent | MQTT hardware profile, sensors and local camera credentials |
-| config/onboard | Release hardware profile, independent from agent profile |
-| config/console | Debug console config including private settings |
-| config/sensors, config/slam | Sensor hub, OAK, YDLIDAR and mapping parameters |
-| config/vision, config/voice | Detection and audio settings |
-| data/state | Actuator snapshots, trace, model state and presence flags |
-| data/maps | Map databases and map_list |
-| data/models/vision | Vision assets |
+| config/onboard | Release hardware profile |
+| config/sensors | OAK and YDLIDAR |
+| config/slam | Mapping parameters |
+| data/maps | OAK and fusion map databases |
 | data/onboard | Active release metadata |
-| logs/ops_log.jsonl | Operations journal |
+
+Business aliases are maintained separately in [services](../services/README.md).
+Run python3 services/scripts/layout.py --strict from ~/robot to verify them.
 
 data/maps is the physical directory for OAK and fusion databases. Other entries are access paths. The live files remain at their original locations.
 Use readlink -f before editing; atomic rename over an alias breaks that link.

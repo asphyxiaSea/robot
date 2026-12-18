@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 root = Path(__file__).resolve().parents[1]
-folder = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else root / "services" / "mqtt_agent"
+folder = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else root / "mqtt_agent"
 sys.path.insert(0, str(folder))
 from agent import MqttAgent
 

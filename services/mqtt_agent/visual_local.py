@@ -78,7 +78,8 @@ def _path_for(model_id, ext=None):
 def _load_state():
     try:
         if os.path.isfile(STATE_PATH):
-            with open(STATE_PATH, "r") as f:
+            # 显式 UTF-8：避免部分环境默认编码把中文名读坏
+            with open(STATE_PATH, "r", encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, dict):
                 return data
@@ -92,8 +93,9 @@ def _save_state(state):
     if parent and not os.path.isdir(parent):
         os.makedirs(parent)
     tmp = STATE_PATH + ".part"
-    with open(tmp, "w") as f:
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
+        f.write("\n")
     os.rename(tmp, STATE_PATH)
 
 
@@ -191,13 +193,15 @@ def snapshot():
             row = {"id": mid}
             if isinstance(meta, dict):
                 row.update(meta)
+            # 状态里可能残留宿主机绝对路径；容器内 isfile 会假阴性 → UI 误报「文件缺失」
             path = meta.get("path") if isinstance(meta, dict) else None
-            if not path:
+            if not path or not os.path.isfile(str(path)):
                 path = _path_for(mid)
             row["exists"] = bool(path and os.path.isfile(path))
             if row["exists"]:
                 try:
                     row["bytes"] = os.path.getsize(path)
+                    row["path"] = path
                 except Exception:
                     pass
                 row["fileUrl"] = "/api/visual/models/%s/file" % mid

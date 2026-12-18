@@ -60,12 +60,6 @@ logs/
 *.env
 *.pem
 *.key
-/services/mqtt_agent/cameras.yaml
-/services/mqtt_agent/*.present
-/services/mqtt_agent/path_trace.json
-/services/mqtt_agent/visual_models/
-/services/mqtt_agent/visual_models_state.json
-/services/sensor_hub/config.json
 
 # Runtime lock
 /scripts/.start_robot.lock
@@ -114,16 +108,11 @@ logs/
 *.[pP][nN][mM]
 
 # Local debug console
-/services/debug_console/
 
 # Device-local aliases rebuilt by scripts/robot_layout.py --apply
 /config/
 /data/
 # Runtime snapshots and operations journal
-/services/mqtt_agent/gimbal_state.json
-/services/mqtt_agent/lift_state.json
-/services/mqtt_agent/led_state.json
-/services/mqtt_agent/ops_log.jsonl
 
 /venvs/
 

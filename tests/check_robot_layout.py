@@ -14,7 +14,7 @@ with TemporaryDirectory() as tmp:
         target.touch()
     assert audit(root, True) == ([], [])
     assert audit(root, True) == ([], [])
-    alias = "data/state/led_state.json"
+    alias = "config/slam/slam_params.yaml"
     link = root / alias
     replacement = root / "new"
     replacement.write_text("updated")

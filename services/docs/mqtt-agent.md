@@ -21,7 +21,7 @@ instance and threads. No new IPC or broker configuration is required.
 - agent_shared: status labels and path shared across modules
 
 Offline checks from ~/robot:
-    docker exec -w /home/ws robot_ros_humble python3 -B tests/check_mqtt_dispatch.py
+    docker exec -w /home/ws/services robot_ros_humble python3 -B tests/check_mqtt_dispatch.py
 
 For the original split only, append services/mqtt_agent backups/mqtt-split-v1/agent.py
 to compare method ASTs. The baseline is device-local. Restore that file to
